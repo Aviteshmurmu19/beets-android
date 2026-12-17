@@ -1,0 +1,137 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-python-tests:
+    name: Lint and Python tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Sync Python environment (zero-native shims)
+        run: uv sync --extra dev --locked
+
+      - name: Install lint tools and ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg shellcheck
+          mkdir -p "$HOME/.local/bin"
+          actionlint_dir="$(mktemp -d)"
+          curl -sSfL "https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash" \
+            -o "$actionlint_dir/download-actionlint.bash"
+          bash "$actionlint_dir/download-actionlint.bash" 1.7.12 "$actionlint_dir"
+          install -m 0755 "$actionlint_dir/actionlint" "$HOME/.local/bin/actionlint"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Run actionlint
+        run: actionlint
+
+      - name: Run yamllint
+        run: |
+          uvx yamllint==1.33.0 -d "{extends: relaxed, rules: {line-length: {max: 140}}}" .github/workflows
+
+      - name: Run shellcheck
+        run: shellcheck colab/bootstrap.sh
+
+      - name: Run ruff
+        run: uv run ruff check python scripts tests
+
+      - name: Run pytest
+        run: uv run pytest -v
+
+  build-apks:
+    name: Build two-flavor APKs & 16 KB check
+    needs: lint-and-python-tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle 8.14
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14"
+
+      - name: Install Python 3.11 and 3.13 for Chaquopy
+        run: |
+          uv python install 3.11 3.13
+          mkdir -p "$HOME/.local/bin"
+          ln -sf "$(uv python find 3.11)" "$HOME/.local/bin/python3.11"
+          ln -sf "$(uv python find 3.13)" "$HOME/.local/bin/python3.13"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          python3.11 --version
+          python3.13 --version
+
+      - name: Verify ffmpeg is available
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version | head -n 1
+
+      - name: Run JVM tests and build debug APKs
+        run: gradle testModernDebugUnitTest testLegacyV7aDebugUnitTest assembleModernDebug assembleLegacyV7aDebug --no-daemon --stacktrace
+
+      - name: Sync Python tools for APK verifier
+        run: uv sync --extra dev --locked
+
+      - name: Verify 16 KB alignment in modern APK
+        run: |
+          uv run python -m scripts.verify_apk_16kb \
+            app/build/outputs/apk/modern/debug/app-modern-debug.apk \
+            --report-size-apk app/build/outputs/apk/legacyV7a/debug/app-legacyV7a-debug.apk \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload modern debug APK
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: beets-android-modern-debug
+          path: app/build/outputs/apk/modern/debug/app-modern-debug.apk
+          if-no-files-found: warn
+
+      - name: Upload legacyV7a debug APK
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: beets-android-legacyV7a-debug
+          path: app/build/outputs/apk/legacyV7a/debug/app-legacyV7a-debug.apk
+          if-no-files-found: warn

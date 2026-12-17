@@ -2,6 +2,7 @@
 
 import json
 import tomllib
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
@@ -65,3 +66,46 @@ def test_repo_contract_and_stage3a_plan_are_present():
     assert "latest" not in bootstrap
     assert "uv sync --extra dev" in bootstrap
     assert "GH_TOKEN" in bootstrap
+
+
+def test_android_manifest_declares_api24_to_36_storage_and_fgs():
+    ns = "{http://schemas.android.com/apk/res/android}"
+    tree = ET.parse(Path("app/src/main/AndroidManifest.xml"))
+    root = tree.getroot()
+    perms = {el.attrib[f"{ns}name"]: el.attrib for el in root.findall("uses-permission")}
+    assert "android.permission.INTERNET" in perms
+    assert "android.permission.WAKE_LOCK" in perms
+    assert "android.permission.POST_NOTIFICATIONS" in perms
+    assert "android.permission.FOREGROUND_SERVICE" in perms
+    assert "android.permission.FOREGROUND_SERVICE_DATA_SYNC" in perms
+    assert "android.permission.MANAGE_EXTERNAL_STORAGE" in perms
+    assert "android.permission.READ_MEDIA_AUDIO" in perms
+    assert "android.permission.WRITE_EXTERNAL_STORAGE" in perms
+    assert perms["android.permission.WRITE_EXTERNAL_STORAGE"].get(f"{ns}maxSdkVersion") == "29"
+    assert perms["android.permission.READ_EXTERNAL_STORAGE"].get(f"{ns}maxSdkVersion") == "32"
+    app_el = root.find("application")
+    assert app_el is not None
+    assert app_el.attrib.get(f"{ns}requestLegacyExternalStorage") == "true"
+    assert app_el.attrib.get(f"{ns}name") == ".BeetsApp"
+    services = {el.attrib[f"{ns}name"]: el.attrib for el in app_el.findall("service")}
+    service = services[".service.TaggingForegroundService"]
+    assert service.get(f"{ns}foregroundServiceType") == "dataSync"
+    assert service.get(f"{ns}exported") == "false"
+    activities = {el.attrib[f"{ns}name"]: el.attrib for el in app_el.findall("activity")}
+    assert activities[".MainActivity"].get(f"{ns}exported") == "true"
+
+
+def test_app_gradle_configures_two_chaquopy_flavors_and_shims_index():
+    txt = Path("app/build.gradle.kts").read_text(encoding="utf-8")
+    assert "aviteshmurmu19.github.io/beets-android-wheels/shims/simple/" in txt
+    assert "--extra-index-url" in txt
+    assert "--index-url" not in txt
+    assert 'getByName("modern")' in txt and 'version = "3.13"' in txt
+    assert 'getByName("legacyV7a")' in txt and 'version = "3.11"' in txt
+    assert 'beets==2.15.0' in txt
+    assert 'abiFilters += listOf("arm64-v8a", "x86_64")' in txt
+    assert 'abiFilters += listOf("armeabi-v7a")' in txt
+    assert "minSdk = libs.versions.minSdk.get().toInt()" in txt
+    assert "compileSdk = libs.versions.compileSdk.get().toInt()" in txt
+    assert "targetSdk = libs.versions.targetSdk.get().toInt()" in txt
+    assert "srcDir(\"../python\")" in txt
