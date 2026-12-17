@@ -50,7 +50,11 @@ def atomic_tag_file(
     cache_copy = cache_dir / f".{target.stem}.{uuid4().hex}{target.suffix}"
     sibling_tmp = target.parent / f".{target.name}.{uuid4().hex}{_TMP_SUFFIX}"
     try:
-        shutil.copy2(target, cache_copy)
+        # copy2() copies metadata via copystat(), which can raise
+        # PermissionError (EACCES) on Android app-cache destinations
+        # (adoptable/FUSE storage). The cache copy is transient, so copy
+        # content only; the final sibling restores the target mode below.
+        shutil.copyfile(target, cache_copy)
         try:
             cache_mode = stat.S_IMODE(cache_copy.stat().st_mode)
             os.chmod(cache_copy, cache_mode | stat.S_IWUSR)
