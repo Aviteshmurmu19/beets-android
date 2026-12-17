@@ -6,6 +6,7 @@ composeBom = "2026.05.00"
 activityCompose = "1.11.0"
 coreKtx = "1.17.0"
 junit4 = "4.13.2"
+coroutines = "1.10.2"
 minSdk = "24"
 compileSdk = "36"
 targetSdk = "36"
@@ -19,6 +20,7 @@ androidx-compose-ui-graphics = { module = "androidx.compose.ui:ui-graphics" }
 androidx-compose-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling-preview" }
 androidx-compose-material3 = { module = "androidx.compose.material3:material3" }
 junit4 = { module = "junit:junit", version.ref = "junit4" }
+kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
