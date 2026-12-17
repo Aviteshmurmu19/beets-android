@@ -13,10 +13,13 @@
   `147fbd2`, AGENTS.md required-skills table `17f7287`, plus this status-only
   commit.
 - CI run `50019116904` on `147fbd2`: both jobs SUCCESS
-  (`Lint and Python tests`, `Build two-flavor APKs & 16 KB check`); a re-run is
-  triggered for the docs/status commits.
-- Owner merges PRs (D3); GLM 5.3F reviews PR #2; both Stage 3A PRs must be
-  merged before device smoke.
+  (`Lint and Python tests`, `Build two-flavor APKs & 16 KB check`).
+- CI run `50020449683` on docs-only `6ad2486`: Build job failed on transient
+  Chaquopy plugin-marker resolution (same code passed on `147fbd2`); GLM
+  triggered a rerun. Docs/status tweaks pushed for the next run.
+- Owner merges PRs (D3); GLM 5.3F reviewed PR #2 → APPROVE (0 Critical /
+  0 Important), ready to merge once final-head CI is green; both Stage 3A PRs
+  must be merged before device smoke.
 
 ## 3. Checks run
 - Local (headless) gates on `147fbd2`:
@@ -37,7 +40,24 @@
     `beets-android-legacyV7a-debug`.
 
 ## 4. Verbatim failure excerpt
-none
+Run `50020449683` on `6ad2486` (Build job, configuration; transient external
+plugin-marker resolution flake; identical code passed in run `50019116904`):
+
+```text
+Plugin [id: 'com.chaquo.python', version: '17.2.0', apply: false] was not
+found in any of the following sources:
+- Gradle Core Plugins (plugin is not in 'org.gradle' namespace)
+- Included Builds (No included builds contain this plugin)
+- Plugin Repositories (could not resolve plugin artifact
+'com.chaquo.python:com.chaquo.python.gradle.plugin:17.2.0')
+  Searched in the following repositories:
+    Google
+    MavenRepo
+    Gradle Central Plugin Repository
+BUILD FAILED in 35s
+```
+
+Earlier run `50019116904` (same code on `147fbd2`) failed none.
 
 ## 5. Next single step / blocker
 - GLM 5.3F review of PR #2 + owner merge; confirm CI green on final head.

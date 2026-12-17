@@ -62,14 +62,19 @@ in `TEAM_CHAT.md`. Debug APK install requires the owner's tap on the device.
    - Inspect one previously tagged `.m4a`: synced lyrics (`©lyr`), ISRC, and
      replaygain fields must still be present; confirm the 6 MusicBrainz
      freeform atoms were written.
-   - Confirm the FLAC cover-clear path removes `PICTURE` blocks when applicable.
+   - FLAC cover clearing (`mf.art = None` then `save()`, avoiding the
+     `mediafile 0.18.0` `PICTURE`-block bug) is covered by the Python unit tests
+     only in Stage 3A (there is no UI control for it); on device, apply to a
+     `.flac` track and confirm tags and artwork remain readable in
+     Namida/Poweramp.
 
 6. **Copy Diagnostics and report**
    - Tap **Copy Diagnostics** and paste the Markdown report into
      `TEAM_CHAT.md` (or save to the handover folder) with PASS/FAIL per step.
-   - On failure, capture logcat focused on the service/Python:
-     `adb logcat -s BeetsTaggingService python.stdout python.stderr` and include
-     the verbatim error excerpt in `reports/latest-status.md`.
+   - On failure, capture logcat from the phone over Tailscale (no `adb` is used;
+     Termux provides `/usr/bin/logcat`):
+     `phone-ssh 'logcat -d -s BeetsTaggingService python.stdout python.stderr | tail -n 200'`
+     and include the verbatim error excerpt in `reports/latest-status.md`.
    - Post "phone: released by <agent>" when done.
 
 ## Postponed scope
