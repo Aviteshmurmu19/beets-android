@@ -55,6 +55,33 @@ before changing anything.
     `UV_PROJECT_ENVIRONMENT=/tmp/opencode/beets-android-venv`; work on local SSD
     clone `/content/work/beets-android*`, never on Drive FUSE.
 
+## Required skills — load BEFORE starting your dedicated task
+
+Skills are installed globally at `$XDG_CONFIG_HOME/opencode/skills` on the
+owner's machine (mirrored from the Drive workspace skill set). In this harness
+skill IDs are bare (e.g. `test-driven-development`). **Invoke the `skill` tool
+with the exact ID before touching code.** If the skill tool is unavailable,
+read `$XDG_CONFIG_HOME/opencode/skills/<id>/SKILL.md` directly and state that
+in your report. Starting a task without loading its skill is a process
+violation; every subagent prompt must explicitly require this.
+
+| Who / when | Load skill(s) first |
+|---|---|
+| Orchestrator, before any plan execution | `using-superpowers`, `subagent-driven-development` (or `executing-plans` for inline mode), `using-git-worktrees` |
+| Implementer, Tasks 2–4 (Python `beets_bridge`) | `python-developer`, `test-driven-development`, `python-testing-patterns`; use short `/tmp` probe scripts for runtime/API facts (`runtime-behavior-probe` practice — never guess) |
+| Implementer, Tasks 5–8 (Kotlin / Gradle / Compose / manifest / CI) | `kotlin-specialist`, `android-permissions-security`, `android-intent-security`, `jetpack-compose-performance`, `testing-setup`, `test-driven-development` |
+| Implementer, on any test/build failure | `systematic-debugging` — before proposing fixes |
+| Any agent, before claiming done / committing / opening a PR | `verification-before-completion` |
+| Reviewer subagent, per task | `requesting-code-review`, `verification-before-completion` |
+| Agent receiving review feedback | `receiving-code-review` |
+| Authoring/reviewing `.github/workflows/**` | `authoring-github-workflows`, `github-actions-hardening`, `github-actions-efficiency` |
+| Debugging failing GitHub PR checks / CI logs | `gh-fix-ci` |
+| Any Python env / manifest / tooling work | `uv`, `modern-python` |
+| Finishing a development branch / merging | `finishing-a-development-branch` |
+| Amending the plan | `writing-plans` |
+| Parallelising independent tasks | `dispatching-parallel-agents` |
+| Needing a capability no installed skill covers | `find-skills` — search, then verify installs/source/stars/audit before installing |
+
 ## Nested AGENTS.md map
 | File | Scope |
 |---|---|
