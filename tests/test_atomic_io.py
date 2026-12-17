@@ -133,6 +133,35 @@ def test_atomic_tag_file_propagates_streaming_oserror_and_cleans_tmp(
     assert list(cache_dir.iterdir()) == []
 
 
+def test_atomic_tag_file_survives_copy2_metadata_permission_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Android app-cache FS rejects copy2's copystat metadata copy (EACCES)."""
+    music_dir = tmp_path / "music"
+    cache_dir = tmp_path / "cache"
+    music_dir.mkdir()
+    cache_dir.mkdir()
+    target = _make_audio(music_dir / "track.mp3", "libmp3lame")
+    target.chmod(0o664)
+
+    def deny_copystat(*args: object, **kwargs: object) -> None:
+        raise PermissionError(errno.EACCES, "Permission denied", str(cache_dir))
+
+    monkeypatch.setattr(shutil, "copystat", deny_copystat)
+
+    def mutator(work_copy: Path) -> None:
+        mf = MediaFile(work_copy)
+        mf.title = "copy2-metadata-tolerated"
+        mf.save()
+
+    atomic_tag_file(target, cache_dir, mutator)
+
+    assert MediaFile(target).title == "copy2-metadata-tolerated"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o664
+    assert list(music_dir.glob("*.tmp")) == []
+    assert list(cache_dir.iterdir()) == []
+
+
 @pytest.mark.parametrize("mode", [0o664, 0o640, 0o444])
 def test_atomic_tag_file_preserves_target_mode(
     tmp_path: Path, mode: int
