@@ -15,6 +15,8 @@ import androidx.core.app.NotificationCompat
 import com.beetsandroid.diagnostics.Diagnostics
 import com.beetsandroid.diagnostics.DiagnosticsCollector
 import com.beetsandroid.diagnostics.DiagnosticsStore
+import com.beetsandroid.diagnostics.ErrorReporting
+import com.beetsandroid.diagnostics.FailureInfo
 import com.beetsandroid.os.CoverDownscaler
 import com.beetsandroid.os.MediaStoreNotifier
 import com.beetsandroid.os.StoragePermissions
@@ -282,15 +284,27 @@ class TaggingForegroundService : Service() {
 
     private fun handleSelfTest(api: PyObject) {
         val json = api.callAttr("run_self_test", bridgeCacheDir.absolutePath).toString()
+        val fields = extractJsonFailureFields(json)
         val ok = try {
             JSONObject(json).optBoolean("ok", false)
         } catch (_: Throwable) {
             false
         }
+        val failure = ErrorReporting.selfTestFailure(
+            ok,
+            fields.error,
+            fields.stackTrace,
+        )
         DiagnosticsStore.appendServiceLog(
             applicationContext,
             "self_test completed ok=$ok bytes=${json.length}",
         )
+        if (failure != null) {
+            DiagnosticsStore.appendServiceLog(
+                applicationContext,
+                "self_test error: ${failure.message}\n${failure.stackTrace.orEmpty()}",
+            )
+        }
         val now = Diagnostics.nowIsoTimestamp()
         _state.update {
             it.copy(
@@ -298,6 +312,11 @@ class TaggingForegroundService : Service() {
                 progress = null,
                 selfTestJson = json,
                 lastJson = json,
+                error = ErrorReporting.combineMessages(it.error, failure?.message),
+                errorStackTrace = ErrorReporting.combineStackTraces(
+                    it.errorStackTrace,
+                    failure?.stackTrace,
+                ),
                 lastUpdatedAt = now,
             )
         }
@@ -353,6 +372,17 @@ class TaggingForegroundService : Service() {
             applicationContext,
             "find_matches completed bytes=${result.length}",
         )
+        val fields = extractJsonFailureFields(result)
+        val failure = ErrorReporting.findMatchesFailure(
+            fields.error,
+            fields.stackTrace,
+        )
+        if (failure != null) {
+            DiagnosticsStore.appendServiceLog(
+                applicationContext,
+                "find_matches error: ${failure.message}\n${failure.stackTrace.orEmpty()}",
+            )
+        }
         val now = Diagnostics.nowIsoTimestamp()
         _state.update {
             it.copy(
@@ -360,6 +390,11 @@ class TaggingForegroundService : Service() {
                 progress = null,
                 lastJson = result,
                 lastRunJson = result,
+                error = ErrorReporting.combineMessages(it.error, failure?.message),
+                errorStackTrace = ErrorReporting.combineStackTraces(
+                    it.errorStackTrace,
+                    failure?.stackTrace,
+                ),
                 lastUpdatedAt = now,
             )
         }
@@ -382,14 +417,29 @@ class TaggingForegroundService : Service() {
             intent.getStringExtra(EXTRA_COVER_URL),
         )
         val coverBytes = coverResolution.bytes
+        val coverFailure = coverResolution.failure
         val coverNow = Diagnostics.nowIsoTimestamp()
         _state.update {
-            it.copy(coverStatus = coverResolution.status, lastUpdatedAt = coverNow)
+            it.copy(
+                coverStatus = coverResolution.status,
+                error = ErrorReporting.combineMessages(it.error, coverFailure?.message),
+                errorStackTrace = ErrorReporting.combineStackTraces(
+                    it.errorStackTrace,
+                    coverFailure?.stackTrace,
+                ),
+                lastUpdatedAt = coverNow,
+            )
         }
         DiagnosticsStore.appendServiceLog(
             applicationContext,
             "cover: ${coverResolution.status}",
         )
+        if (coverFailure != null) {
+            DiagnosticsStore.appendServiceLog(
+                applicationContext,
+                "cover error: ${coverFailure.message}\n${coverFailure.stackTrace.orEmpty()}",
+            )
+        }
         val coverPy = coverBytes?.let {
             Python.getInstance().getModule("builtins").callAttr("bytes", it)
         }
@@ -427,19 +477,47 @@ class TaggingForegroundService : Service() {
             applicationContext,
             "apply_match result: $applySummary",
         )
-        val mediaStoreStatus = notifyMediaStore(result)
+        val applyFailure = extractApplyFailure(result)
+        if (applyFailure != null) {
+            DiagnosticsStore.appendServiceLog(
+                applicationContext,
+                "apply_match error: ${applyFailure.message}\n" +
+                    applyFailure.stackTrace.orEmpty(),
+            )
+        }
+        val mediaStoreResolution = notifyMediaStore(result)
         DiagnosticsStore.appendServiceLog(
             applicationContext,
-            "mediastore: $mediaStoreStatus",
+            "mediastore: ${mediaStoreResolution.status}",
         )
+        if (mediaStoreResolution.failure != null) {
+            DiagnosticsStore.appendServiceLog(
+                applicationContext,
+                "mediastore error: ${mediaStoreResolution.failure.message}\n" +
+                    mediaStoreResolution.failure.stackTrace.orEmpty(),
+            )
+        }
         val now = Diagnostics.nowIsoTimestamp()
         _state.update {
+            val combinedError = ErrorReporting.combineMessages(
+                ErrorReporting.combineMessages(it.error, applyFailure?.message),
+                mediaStoreResolution.failure?.message,
+            )
+            val combinedStackTrace = ErrorReporting.combineStackTraces(
+                ErrorReporting.combineStackTraces(
+                    it.errorStackTrace,
+                    applyFailure?.stackTrace,
+                ),
+                mediaStoreResolution.failure?.stackTrace,
+            )
             it.copy(
                 running = false,
                 progress = null,
                 lastJson = result,
                 lastRunJson = result,
-                mediaStoreStatus = mediaStoreStatus,
+                mediaStoreStatus = mediaStoreResolution.status,
+                error = combinedError,
+                errorStackTrace = combinedStackTrace,
                 lastUpdatedAt = now,
             )
         }
@@ -456,6 +534,103 @@ class TaggingForegroundService : Service() {
                 "bytes=${resultJson.length}"
         } catch (_: Throwable) {
             "unparseable result bytes=${resultJson.length}"
+        }
+    }
+
+    private data class JsonFailureFields(
+        val error: String?,
+        val stackTrace: String?,
+    )
+
+    private fun extractJsonFailureFields(json: String): JsonFailureFields {
+        return try {
+            val obj = JSONObject(json)
+            val error = if (obj.has("error") && !obj.isNull("error")) {
+                obj.optString("error").trim().takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
+            val traces = ArrayList<String>()
+            if (obj.has("traceback") && !obj.isNull("traceback")) {
+                obj.optString("traceback").trim()
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { traces.add(it) }
+            }
+            val array = obj.optJSONArray("tracebacks")
+            if (array != null) {
+                for (index in 0 until array.length()) {
+                    if (array.isNull(index)) {
+                        continue
+                    }
+                    val value = array.optString(index).trim()
+                    if (value.isNotEmpty()) {
+                        traces.add(value)
+                    }
+                }
+            }
+            JsonFailureFields(
+                error,
+                traces.takeIf { it.isNotEmpty() }?.joinToString("\n\n"),
+            )
+        } catch (_: Throwable) {
+            JsonFailureFields(null, null)
+        }
+    }
+
+    private fun extractApplyFailure(resultJson: String): FailureInfo? {
+        return try {
+            val root = JSONObject(resultJson)
+            val errors = root.optJSONArray("errors") ?: return null
+            if (errors.length() == 0) {
+                return null
+            }
+            val details = ArrayList<String>(errors.length())
+            val traces = ArrayList<String>()
+            for (index in 0 until errors.length()) {
+                if (errors.isNull(index)) {
+                    details.add("unknown error")
+                    continue
+                }
+                val entry = errors.optJSONObject(index)
+                if (entry == null) {
+                    details.add(errors.optString(index).ifBlank { "unknown error" })
+                    continue
+                }
+                val path = if (entry.has("path") && !entry.isNull("path")) {
+                    entry.optString("path").trim().takeIf { it.isNotEmpty() }
+                } else {
+                    null
+                }
+                val message = if (entry.has("error") && !entry.isNull("error")) {
+                    entry.optString("error").trim().takeIf { it.isNotEmpty() }
+                } else {
+                    null
+                }
+                details.add(
+                    when {
+                        path != null && message != null -> "$path: $message"
+                        message != null -> message
+                        path != null -> "error for $path"
+                        else -> "unknown error"
+                    },
+                )
+                if (entry.has("traceback") && !entry.isNull("traceback")) {
+                    entry.optString("traceback").trim()
+                        .takeIf { it.isNotEmpty() }
+                        ?.let { traces.add(it) }
+                }
+            }
+            val tagged = root.optJSONArray("tagged")?.length() ?: 0
+            ErrorReporting.applyFailures(
+                tagged,
+                details,
+                traces.takeIf { it.isNotEmpty() }?.joinToString("\n\n"),
+            )
+        } catch (_: Throwable) {
+            FailureInfo(
+                "apply_match result unreadable: ${resultJson.take(200)}",
+                null,
+            )
         }
     }
 
@@ -593,6 +768,7 @@ class TaggingForegroundService : Service() {
     private data class CoverResolution(
         val bytes: ByteArray?,
         val status: String,
+        val failure: FailureInfo? = null,
     )
 
     private fun downloadAndDownscaleCover(urlRaw: String?): CoverResolution {
@@ -614,16 +790,15 @@ class TaggingForegroundService : Service() {
             connection = conn
             val statusCode = conn.responseCode
             if (statusCode !in 200..299) {
-                CoverResolution(null, "download failed: HTTP $statusCode")
+                coverFailure("download failed: HTTP $statusCode")
             } else {
                 val raw = conn.inputStream.use { it.readBytes() }
                 if (raw.isEmpty()) {
-                    CoverResolution(null, "download failed: empty response body")
+                    coverFailure("download failed: empty response body")
                 } else {
                     val jpeg = CoverDownscaler.downscaleToJpeg(raw)
                     if (jpeg == null) {
-                        CoverResolution(
-                            null,
+                        coverFailure(
                             "downscale failed: raw=${raw.size} B not a decodable image",
                         )
                     } else {
@@ -635,20 +810,32 @@ class TaggingForegroundService : Service() {
                 }
             }
         } catch (t: Throwable) {
-            CoverResolution(
-                null,
-                "download/downscale failed: ${t.javaClass.simpleName}: ${t.message}\n" +
-                    Diagnostics.formatThrowable(t),
-            )
+            val detail = "download/downscale failed: " +
+                "${t.javaClass.simpleName}: ${t.message}"
+            coverFailure(detail, Diagnostics.formatThrowable(t))
         } finally {
             connection?.disconnect()
         }
     }
 
-    private fun notifyMediaStore(resultJson: String): String {
+    private fun coverFailure(
+        status: String,
+        stackTrace: String? = null,
+    ): CoverResolution = CoverResolution(
+        null,
+        status,
+        ErrorReporting.coverFailure(status, stackTrace),
+    )
+
+    private data class MediaStoreResolution(
+        val status: String,
+        val failure: FailureInfo? = null,
+    )
+
+    private fun notifyMediaStore(resultJson: String): MediaStoreResolution {
         return try {
             val tagged = JSONObject(resultJson).optJSONArray("tagged")
-                ?: return "no tagged paths in result"
+                ?: return MediaStoreResolution("no tagged paths in result")
             val paths = ArrayList<String>(tagged.length())
             for (index in 0 until tagged.length()) {
                 val path = tagged.optString(index)
@@ -657,14 +844,20 @@ class TaggingForegroundService : Service() {
                 }
             }
             if (paths.isEmpty()) {
-                "no tagged paths in result"
+                MediaStoreResolution("no tagged paths in result")
             } else {
                 MediaStoreNotifier.scanPaths(applicationContext, paths)
-                "requested MediaScanner.scanFile for ${paths.size} path(s)"
+                MediaStoreResolution(
+                    "requested MediaScanner.scanFile for ${paths.size} path(s)",
+                )
             }
         } catch (t: Throwable) {
-            "MediaScanner notify failed: ${t.javaClass.simpleName}: ${t.message}\n" +
-                Diagnostics.formatThrowable(t)
+            val detail = "MediaScanner notify failed: " +
+                "${t.javaClass.simpleName}: ${t.message}"
+            MediaStoreResolution(
+                detail,
+                FailureInfo(detail, Diagnostics.formatThrowable(t)),
+            )
         }
     }
 
