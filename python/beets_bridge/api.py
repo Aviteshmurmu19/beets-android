@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -234,6 +235,148 @@ def group_albums(folder_path: str) -> str:
     return _dumps({"groups": grouped, "errors": inspection["errors"]})
 
 
+_FILENAME_PATTERNS = (
+    # 01 - Artist - Title
+    re.compile(
+        r"^(?P<track>\d+)\.?\s*-\s*(?P<artist>.+?)\s*-\s*"
+        r"(?P<title>.+?)(?:\s*-\s*(?P<tag>.*))?$"
+    ),
+    # Artist - Title
+    re.compile(
+        r"^(?P<artist>.+?)\s*-\s*(?P<title>.+?)(?:\s*-\s*(?P<tag>.*))?$"
+    ),
+    # 01. Title / 01 - Title / 01_Title
+    re.compile(r"^(?P<track>\d+)\.?[\s_-]+(?P<title>.+)$"),
+    # Title by Artist
+    re.compile(r"^(?P<title>.+?)\s+by\s+(?P<artist>.+)$", re.IGNORECASE),
+    # Title only
+    re.compile(r"^(?P<title>.+)$"),
+)
+
+
+def _clean_optional(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = str(value).strip()
+    return cleaned or None
+
+
+def _parse_filename_metadata(stem: str) -> dict[str, str] | None:
+    for pattern in _FILENAME_PATTERNS:
+        match = pattern.match(stem)
+        if match:
+            return {
+                key: value.strip()
+                for key, value in match.groupdict().items()
+                if value is not None and value.strip()
+            }
+    return None
+
+
+def _fill_missing_metadata_from_filenames(items: list[Any]) -> None:
+    """Fill only empty title/track/artist item fields from filenames."""
+    for item in items:
+        stem = Path(os.fsdecode(item.path)).stem
+        parsed = _parse_filename_metadata(stem)
+        if not parsed:
+            continue
+        if not str(item.title or "").strip() and parsed.get("title"):
+            item.title = parsed["title"]
+        if not str(item.artist or "").strip() and parsed.get("artist"):
+            item.artist = parsed["artist"]
+        if not getattr(item, "track", 0) and parsed.get("track"):
+            try:
+                item.track = int(parsed["track"])
+            except ValueError:
+                pass
+
+
+def _album_hint_from_paths(paths: list[str]) -> str | None:
+    """Derive an album name from the common parent folder of items."""
+    parents = [Path(path).parent for path in paths if path]
+    if not parents:
+        return None
+    try:
+        common = Path(os.path.commonpath([str(parent) for parent in parents]))
+    except ValueError:
+        common = parents[0]
+    name = common.name.strip()
+    if not name:
+        return None
+    cleaned = re.sub(
+        r"\s*[\(\[\{][^\)\]\}]*\b(?:19|20)\d{2}\b[^\)\]\}]*[\)\]\}]\s*$",
+        "",
+        name,
+    ).strip()
+    cleaned = re.sub(r"[\s._-]+(?:19|20)\d{2}\s*$", "", cleaned).strip()
+    return cleaned or name
+
+
+def _infer_artist_from_titles(autotag: Any, items: list[Any]) -> str | None:
+    title_item = next(
+        (item for item in items if str(item.title or "").strip()),
+        None,
+    )
+    if title_item is None:
+        return None
+    try:
+        source = autotag.Source.from_item(title_item)
+        proposal = autotag.tag_item(
+            source,
+            search_artist=None,
+            search_name=None,
+            search_ids=[],
+        )
+    except Exception as exc:  # noqa: BLE001 - inference is best-effort
+        logger.opt(exception=exc).warning(
+            "find_matches artist inference failed for {}: {}",
+            os.fsdecode(title_item.path),
+            exc,
+        )
+        return None
+    for match in list(getattr(proposal, "candidates", []) or []):
+        info = getattr(match, "info", None)
+        if info is None:
+            continue
+        artists = getattr(info, "artists", None)
+        if artists:
+            for artist in artists:
+                if isinstance(artist, str) and artist.strip():
+                    return artist.strip()
+        artist = getattr(info, "artist", None)
+        if isinstance(artist, str) and artist.strip():
+            return artist.strip()
+    return None
+
+
+def _resolve_album_search_terms(
+    autotag: Any,
+    items: list[Any],
+    source: Any,
+    *,
+    artist: str | None,
+    album: str | None,
+    search_ids: list[str],
+) -> tuple[str | None, str | None]:
+    explicit_artist = _clean_optional(artist)
+    explicit_album = _clean_optional(album)
+    if search_ids:
+        return explicit_artist, explicit_album
+    search_artist = explicit_artist or _clean_optional(
+        getattr(source, "artist", None)
+    )
+    search_name = explicit_album or _clean_optional(
+        getattr(source, "name", None)
+    )
+    if not search_artist:
+        search_artist = _infer_artist_from_titles(autotag, items)
+    if not search_name:
+        search_name = _album_hint_from_paths(
+            [os.fsdecode(item.path) for item in items]
+        )
+    return search_artist, search_name
+
+
 def find_matches(
     paths: list[str],
     search_id: str | None = None,
@@ -278,6 +421,8 @@ def find_matches(
                 }
             )
 
+        _fill_missing_metadata_from_filenames(items)
+
         search_ids = [search_id] if search_id else []
         cache_dir = _effective_cache_dir()
         with open_ephemeral_library(cache_dir):
@@ -291,10 +436,26 @@ def find_matches(
                 )
             else:
                 source = autotag.Source.from_items(items)
+                search_artist, search_name = _resolve_album_search_terms(
+                    autotag,
+                    items,
+                    source,
+                    artist=artist,
+                    album=album,
+                    search_ids=search_ids,
+                )
+                logger.info(
+                    "find_matches album terms artist={!r} album={!r} "
+                    "search_ids={} items={}",
+                    search_artist,
+                    search_name,
+                    search_ids,
+                    len(items),
+                )
                 proposal = autotag.tag_album(
                     source,
-                    search_artist=artist,
-                    search_name=album,
+                    search_artist=search_artist,
+                    search_name=search_name,
                     search_ids=search_ids,
                 )
         matches = list(getattr(proposal, "candidates", []) or [])
