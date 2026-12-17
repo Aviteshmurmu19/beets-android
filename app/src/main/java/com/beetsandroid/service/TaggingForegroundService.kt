@@ -145,7 +145,25 @@ class TaggingForegroundService : Service() {
             if (!bridgeCacheDir.exists()) {
                 bridgeCacheDir.mkdirs()
             }
-            api.callAttr("init_bridge", bridgeCacheDir.absolutePath, USER_AGENT).toString()
+            val initJson = api.callAttr(
+                "init_bridge",
+                bridgeCacheDir.absolutePath,
+                USER_AGENT,
+            ).toString()
+            var initError: String? = null
+            try {
+                val initResult = JSONObject(initJson)
+                if (!initResult.optBoolean("ok", false)) {
+                    initError = initResult.optString("error")
+                        .takeIf { it.isNotBlank() }
+                        ?: initJson
+                }
+            } catch (_: Throwable) {
+                initError = initJson
+            }
+            if (initError != null) {
+                throw IllegalStateException("init_bridge failed: $initError")
+            }
             bridgeInitialized = true
         }
         return api
