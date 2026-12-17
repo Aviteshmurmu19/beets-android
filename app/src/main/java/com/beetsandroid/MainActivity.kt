@@ -43,9 +43,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.beetsandroid.diagnostics.DiagnosticsCollector
+import com.beetsandroid.diagnostics.DiagnosticsStore
 import com.beetsandroid.os.StorageMode
 import com.beetsandroid.os.StoragePermissions
-import com.beetsandroid.service.ServiceState
 import com.beetsandroid.service.TaggingForegroundService
 import org.json.JSONObject
 
@@ -124,29 +125,6 @@ private fun selectTopCandidate(findJson: String?): CandidateSelection? {
         )
     } catch (_: Throwable) {
         null
-    }
-}
-
-private fun buildDiagnostics(state: ServiceState, hasStorageAccess: Boolean): String {
-    val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"
-    return buildString {
-        appendLine("# Beets Android Smoke Diagnostics")
-        appendLine()
-        appendLine("- SDK_INT: ${Build.VERSION.SDK_INT}")
-        appendLine("- Device: ${Build.MANUFACTURER} ${Build.MODEL}")
-        appendLine("- ABI: $abi")
-        appendLine("- Flavor: ${BuildConfig.FLAVOR}")
-        appendLine("- Storage mode: ${StoragePermissions.requiredMode(Build.VERSION.SDK_INT)}")
-        appendLine("- Storage access granted: $hasStorageAccess")
-        appendLine()
-        appendLine("## Self-test JSON")
-        appendLine(state.selfTestJson ?: "(not run)")
-        appendLine()
-        appendLine("## Last run JSON")
-        appendLine(state.lastRunJson ?: "(not run)")
-        appendLine()
-        appendLine("## Last error")
-        appendLine(state.error ?: "none")
     }
 }
 
@@ -410,6 +388,35 @@ private fun SmokeScreen(resumeTick: Int) {
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
+                serviceState.errorStackTrace?.let { trace ->
+                    Text(
+                        text = "Error stack trace",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        text = trace,
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                serviceState.coverStatus?.let { status ->
+                    Text(
+                        text = "Cover: $status",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                serviceState.mediaStoreStatus?.let { status ->
+                    Text(
+                        text = "MediaStore: $status",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                serviceState.diagnosticsStatus?.let { status ->
+                    Text(
+                        text = "Diagnostics file: $status",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 serviceState.lastJson?.let { json ->
                     Text(
                         text = "Last JSON",
@@ -435,7 +442,20 @@ private fun SmokeScreen(resumeTick: Int) {
                 )
                 Button(
                     onClick = {
-                        val report = buildDiagnostics(serviceState, hasStorageAccess)
+                        DiagnosticsStore.appendServiceLog(
+                            context.applicationContext,
+                            "Copy Diagnostics tapped from UI",
+                        )
+                        val report = DiagnosticsCollector.buildMarkdown(
+                            context.applicationContext,
+                            TaggingForegroundService.state.value,
+                            hasStorageAccess,
+                            TaggingForegroundService.state.value.bridgeLogTail,
+                        )
+                        DiagnosticsStore.writeDiagnostics(
+                            context.applicationContext,
+                            report,
+                        )
                         val clipboard = context.getSystemService(
                             Context.CLIPBOARD_SERVICE,
                         ) as ClipboardManager
@@ -444,7 +464,7 @@ private fun SmokeScreen(resumeTick: Int) {
                         )
                         Toast.makeText(
                             context,
-                            "Diagnostics copied",
+                            "Diagnostics copied + latest.md saved",
                             Toast.LENGTH_SHORT,
                         ).show()
                     },

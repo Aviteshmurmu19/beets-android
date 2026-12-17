@@ -69,8 +69,24 @@ in `TEAM_CHAT.md`. Debug APK install requires the owner's tap on the device.
      Namida/Poweramp.
 
 6. **Copy Diagnostics and report**
-   - Tap **Copy Diagnostics** and paste the Markdown report into
-     `TEAM_CHAT.md` (or save to the handover folder) with PASS/FAIL per step.
+   - Tap **Copy Diagnostics**; this copies the Markdown report to the
+     clipboard and writes the same report on device to
+     `/storage/emulated/0/Android/data/com.beetsandroid/files/diagnostics/latest.md`
+     (external app files dir, pullable over `phone-ssh`) and
+     `filesDir/diagnostics/latest.md` (internal copy). A persistent timestamped
+     service log is kept at `filesDir/logs/service.log`; the Python bridge log
+     is at `cacheDir/beets_bridge/logs/bridge.jsonl`. The report includes the
+     service log tail, Python bridge log tail, full error stack trace, cover
+     fetch/downscale status, MediaStore status, and directory/free-space info.
+   - Pull the on-device diagnostics file with `phone-ssh` and archive it:
+     `phone-ssh 'cat /sdcard/Android/data/com.beetsandroid/files/diagnostics/latest.md'`
+     (same path as `/storage/emulated/0/Android/data/com.beetsandroid/files/diagnostics/latest.md`).
+     If the external path is unreadable from Termux, fall back to logcat below.
+   - Paste the Markdown report into `TEAM_CHAT.md` (or save to the handover
+     folder) with PASS/FAIL per step.
+   - Diagnostics are also persisted automatically after every action
+     (success or failure), so `latest.md` reflects the last completed action
+     even if the UI is closed.
    - On failure, capture logcat from the phone over Tailscale (no `adb` is used;
      Termux provides `/usr/bin/logcat`):
      `phone-ssh 'logcat -d -s BeetsTaggingService python.stdout python.stderr | tail -n 200'`

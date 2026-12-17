@@ -12,8 +12,12 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import com.beetsandroid.diagnostics.Diagnostics
+import com.beetsandroid.diagnostics.DiagnosticsCollector
+import com.beetsandroid.diagnostics.DiagnosticsStore
 import com.beetsandroid.os.CoverDownscaler
 import com.beetsandroid.os.MediaStoreNotifier
+import com.beetsandroid.os.StoragePermissions
 import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
@@ -43,6 +47,12 @@ data class ServiceState(
     val selfTestJson: String? = null,
     val lastRunJson: String? = null,
     val error: String? = null,
+    val errorStackTrace: String? = null,
+    val coverStatus: String? = null,
+    val mediaStoreStatus: String? = null,
+    val bridgeLogTail: String? = null,
+    val diagnosticsStatus: String? = null,
+    val lastUpdatedAt: String? = null,
 )
 
 /** SAM callback invoked from Python via Chaquopy as `progress_cb(done, total, path)`. */
@@ -84,6 +94,10 @@ class TaggingForegroundService : Service() {
         }
         if (action == ACTION_CANCEL) {
             cancelRequested.set(true)
+            DiagnosticsStore.appendServiceLog(
+                applicationContext,
+                "ACTION_CANCEL requested (running=${_state.value.running})",
+            )
             if (!_state.value.running) {
                 stopSelf(startId)
             }
@@ -93,31 +107,94 @@ class TaggingForegroundService : Service() {
         startForegroundCompat(buildNotification("Beets Android", "Running smoke action"))
         cancelRequested.set(false)
         pendingTasks.incrementAndGet()
+        val now = Diagnostics.nowIsoTimestamp()
         _state.update {
             it.copy(
                 running = true,
                 progress = null,
                 lastAction = action,
                 error = null,
+                errorStackTrace = null,
+                coverStatus = null,
+                mediaStoreStatus = null,
+                lastUpdatedAt = now,
             )
         }
+        DiagnosticsStore.appendServiceLog(
+            applicationContext,
+            "ACTION requested: $action pending=${pendingTasks.get()}",
+        )
 
         worker.execute {
             val wakeLock = acquireWakeLock()
+            var api: PyObject? = null
             try {
-                val api = ensureBridge()
+                DiagnosticsStore.appendServiceLog(
+                    applicationContext,
+                    "action=$action started",
+                )
+                api = ensureBridge()
+                _state.update {
+                    it.copy(lastUpdatedAt = Diagnostics.nowIsoTimestamp())
+                }
                 when (action) {
                     ACTION_SELF_TEST -> handleSelfTest(api)
                     ACTION_FIND_MATCHES -> handleFindMatches(api, intent)
                     ACTION_APPLY_MATCH -> handleApplyMatch(api, intent)
-                    else -> _state.update {
-                        it.copy(running = false, error = "Unknown action: $action")
-                    }
+                    else -> failAction("Unknown action: $action")
                 }
             } catch (t: Throwable) {
                 val message = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
-                _state.update { it.copy(running = false, progress = null, error = message) }
+                val trace = Diagnostics.formatThrowable(t)
+                val nowError = Diagnostics.nowIsoTimestamp()
+                _state.update {
+                    it.copy(
+                        running = false,
+                        progress = null,
+                        error = message,
+                        errorStackTrace = trace,
+                        lastUpdatedAt = nowError,
+                    )
+                }
+                DiagnosticsStore.appendServiceLog(
+                    applicationContext,
+                    "action=$action FAILED: $message\n$trace",
+                )
             } finally {
+                try {
+                    val bridgeLog = api?.let { collectBridgeLog(it) }
+                    val current = _state.value
+                    val bridgeLogToUse = bridgeLog ?: current.bridgeLogTail
+                    val nowDone = Diagnostics.nowIsoTimestamp()
+                    val snapshotState = current.copy(
+                        bridgeLogTail = bridgeLogToUse,
+                        lastUpdatedAt = nowDone,
+                    )
+                    val status = DiagnosticsCollector.persist(
+                        applicationContext,
+                        snapshotState,
+                        StoragePermissions.hasAccess(applicationContext),
+                        bridgeLogToUse,
+                        nowDone,
+                    )
+                    _state.update {
+                        it.copy(
+                            bridgeLogTail = bridgeLogToUse,
+                            diagnosticsStatus = status,
+                            lastUpdatedAt = nowDone,
+                        )
+                    }
+                    DiagnosticsStore.appendServiceLog(
+                        applicationContext,
+                        "action=$action diagnostics persisted -> $status",
+                    )
+                } catch (t: Throwable) {
+                    DiagnosticsStore.appendServiceLog(
+                        applicationContext,
+                        "action=$action diagnostics persist FAILED: ${t.message}\n" +
+                            Diagnostics.formatThrowable(t),
+                    )
+                }
                 releaseWakeLock(wakeLock)
                 if (pendingTasks.decrementAndGet() <= 0) {
                     stopForegroundCompat()
@@ -129,6 +206,7 @@ class TaggingForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        DiagnosticsStore.appendServiceLog(applicationContext, "service onDestroy")
         cancelRequested.set(true)
         releaseWakeLock(activeWakeLock)
         worker.shutdownNow()
@@ -154,9 +232,20 @@ class TaggingForegroundService : Service() {
             try {
                 val initResult = JSONObject(initJson)
                 if (!initResult.optBoolean("ok", false)) {
-                    initError = initResult.optString("error")
+                    val errorText = initResult.optString("error")
                         .takeIf { it.isNotBlank() }
                         ?: initJson
+                    val pyTraceback = if (
+                        initResult.has("traceback") && !initResult.isNull("traceback")
+                    ) {
+                        initResult.optString("traceback")
+                    } else {
+                        null
+                    }
+                    initError = Diagnostics.combineErrorWithTraceback(
+                        errorText,
+                        pyTraceback,
+                    )
                 }
             } catch (_: Throwable) {
                 initError = initJson
@@ -165,18 +254,51 @@ class TaggingForegroundService : Service() {
                 throw IllegalStateException("init_bridge failed: $initError")
             }
             bridgeInitialized = true
+            DiagnosticsStore.appendServiceLog(
+                applicationContext,
+                "bridge initialized (cache=${bridgeCacheDir.absolutePath})",
+            )
         }
         return api
     }
 
+    private fun failAction(message: String) {
+        val trace = Diagnostics.formatThrowable(IllegalStateException(message))
+        val now = Diagnostics.nowIsoTimestamp()
+        _state.update {
+            it.copy(
+                running = false,
+                progress = null,
+                error = message,
+                errorStackTrace = trace,
+                lastUpdatedAt = now,
+            )
+        }
+        DiagnosticsStore.appendServiceLog(
+            applicationContext,
+            "action failed: $message\n$trace",
+        )
+    }
+
     private fun handleSelfTest(api: PyObject) {
         val json = api.callAttr("run_self_test", bridgeCacheDir.absolutePath).toString()
+        val ok = try {
+            JSONObject(json).optBoolean("ok", false)
+        } catch (_: Throwable) {
+            false
+        }
+        DiagnosticsStore.appendServiceLog(
+            applicationContext,
+            "self_test completed ok=$ok bytes=${json.length}",
+        )
+        val now = Diagnostics.nowIsoTimestamp()
         _state.update {
             it.copy(
                 running = false,
                 progress = null,
                 selfTestJson = json,
                 lastJson = json,
+                lastUpdatedAt = now,
             )
         }
     }
@@ -184,30 +306,41 @@ class TaggingForegroundService : Service() {
     private fun handleFindMatches(api: PyObject, intent: Intent) {
         val folderPath = intent.getStringExtra(EXTRA_FOLDER_PATH)?.trim().orEmpty()
         if (folderPath.isEmpty()) {
-            _state.update { it.copy(running = false, error = "Folder path is empty") }
+            failAction("Folder path is empty")
             return
         }
         if (!File(folderPath).isDirectory) {
-            _state.update { it.copy(running = false, error = "Folder not found: $folderPath") }
+            failAction("Folder not found: $folderPath")
             return
         }
 
         val inspectJson = api.callAttr("inspect_folder", folderPath).toString()
         val paths = extractAudioPaths(inspectJson)
         if (paths.isEmpty()) {
+            val message = "No readable audio files in $folderPath"
+            val now = Diagnostics.nowIsoTimestamp()
             _state.update {
                 it.copy(
                     running = false,
                     lastJson = inspectJson,
                     lastRunJson = inspectJson,
-                    error = "No readable audio files in $folderPath",
+                    error = message,
+                    errorStackTrace = Diagnostics.formatThrowable(
+                        IllegalStateException(message),
+                    ),
+                    lastUpdatedAt = now,
                 )
             }
+            DiagnosticsStore.appendServiceLog(applicationContext, message)
             return
         }
 
         _state.update { it.copy(progress = ProgressInfo(0, paths.size, "Searching MusicBrainz")) }
         val searchId = normalizeSearchId(intent.getStringExtra(EXTRA_SEARCH_ID))
+        DiagnosticsStore.appendServiceLog(
+            applicationContext,
+            "find_matches folder=$folderPath paths=${paths.size} search_id=${searchId ?: "(none)"}",
+        )
         val result = api.callAttr(
             "find_matches",
             paths.toTypedArray(),
@@ -216,12 +349,18 @@ class TaggingForegroundService : Service() {
             null,
             false,
         ).toString()
+        DiagnosticsStore.appendServiceLog(
+            applicationContext,
+            "find_matches completed bytes=${result.length}",
+        )
+        val now = Diagnostics.nowIsoTimestamp()
         _state.update {
             it.copy(
                 running = false,
                 progress = null,
                 lastJson = result,
                 lastRunJson = result,
+                lastUpdatedAt = now,
             )
         }
     }
@@ -229,17 +368,28 @@ class TaggingForegroundService : Service() {
     private fun handleApplyMatch(api: PyObject, intent: Intent) {
         val rawMatch = intent.getStringExtra(EXTRA_MATCH_JSON)?.trim().orEmpty()
         if (rawMatch.isEmpty()) {
-            _state.update { it.copy(running = false, error = "No match candidate selected") }
+            failAction("No match candidate selected")
             return
         }
         val payloadJson = normalizeMatchPayload(rawMatch)
         val paths = resolveApplyPaths(api, intent, payloadJson)
         if (paths.isEmpty()) {
-            _state.update { it.copy(running = false, error = "No audio paths to apply") }
+            failAction("No audio paths to apply")
             return
         }
 
-        val coverBytes = downloadAndDownscaleCover(intent.getStringExtra(EXTRA_COVER_URL))
+        val coverResolution = downloadAndDownscaleCover(
+            intent.getStringExtra(EXTRA_COVER_URL),
+        )
+        val coverBytes = coverResolution.bytes
+        val coverNow = Diagnostics.nowIsoTimestamp()
+        _state.update {
+            it.copy(coverStatus = coverResolution.status, lastUpdatedAt = coverNow)
+        }
+        DiagnosticsStore.appendServiceLog(
+            applicationContext,
+            "cover: ${coverResolution.status}",
+        )
         val coverPy = coverBytes?.let {
             Python.getInstance().getModule("builtins").callAttr("bytes", it)
         }
@@ -248,6 +398,10 @@ class TaggingForegroundService : Service() {
                 _state.update { state ->
                     state.copy(progress = ProgressInfo(done, total, path))
                 }
+                DiagnosticsStore.appendServiceLog(
+                    applicationContext,
+                    "apply progress $done/$total $path",
+                )
             }
         }
         val cancelCheck = object : CancelCheck {
@@ -255,6 +409,10 @@ class TaggingForegroundService : Service() {
         }
 
         _state.update { it.copy(progress = ProgressInfo(0, paths.size, "Applying tags")) }
+        DiagnosticsStore.appendServiceLog(
+            applicationContext,
+            "apply_match started paths=${paths.size} cover=${coverBytes?.size ?: 0}B",
+        )
         val result = api.callAttr(
             "apply_match",
             paths.toTypedArray(),
@@ -264,14 +422,102 @@ class TaggingForegroundService : Service() {
             progressCallback,
             cancelCheck,
         ).toString()
-        notifyMediaStore(result)
+        val applySummary = summarizeApplyResult(result)
+        DiagnosticsStore.appendServiceLog(
+            applicationContext,
+            "apply_match result: $applySummary",
+        )
+        val mediaStoreStatus = notifyMediaStore(result)
+        DiagnosticsStore.appendServiceLog(
+            applicationContext,
+            "mediastore: $mediaStoreStatus",
+        )
+        val now = Diagnostics.nowIsoTimestamp()
         _state.update {
             it.copy(
                 running = false,
                 progress = null,
                 lastJson = result,
                 lastRunJson = result,
+                mediaStoreStatus = mediaStoreStatus,
+                lastUpdatedAt = now,
             )
+        }
+    }
+
+    private fun summarizeApplyResult(resultJson: String): String {
+        return try {
+            val obj = JSONObject(resultJson)
+            val tagged = obj.optJSONArray("tagged")?.length() ?: 0
+            val skipped = obj.optJSONArray("skipped")?.length() ?: 0
+            val errors = obj.optJSONArray("errors")?.length() ?: 0
+            val cancelled = obj.optBoolean("cancelled", false)
+            "tagged=$tagged skipped=$skipped errors=$errors cancelled=$cancelled " +
+                "bytes=${resultJson.length}"
+        } catch (_: Throwable) {
+            "unparseable result bytes=${resultJson.length}"
+        }
+    }
+
+    private fun collectBridgeLog(api: PyObject): String {
+        return try {
+            val raw = api.callAttr(
+                "get_bridge_log",
+                bridgeCacheDir.absolutePath,
+                BRIDGE_LOG_MAX_LINES,
+            ).toString()
+            extractBridgeLog(raw)
+        } catch (t: Throwable) {
+            "(get_bridge_log unavailable: ${t.javaClass.simpleName}: ${t.message})"
+        }
+    }
+
+    private fun extractBridgeLog(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) {
+            return "(bridge log empty)"
+        }
+        return try {
+            if (trimmed.startsWith("{")) {
+                val obj = JSONObject(trimmed)
+                val error = obj.optString("error").takeIf { it.isNotBlank() && !obj.isNull("error") }
+                for (key in listOf("tail", "text", "log", "content", "entries")) {
+                    if (obj.has(key) && !obj.isNull(key)) {
+                        val value = obj.optJSONArray(key)
+                        if (value != null) {
+                            val joined = (0 until value.length()).joinToString("\n") {
+                                value.optString(it)
+                            }
+                            if (joined.isNotBlank()) {
+                                return joined
+                            }
+                        } else {
+                            val text = obj.optString(key)
+                            if (text.isNotBlank()) {
+                                return text
+                            }
+                        }
+                    }
+                }
+                val lines = obj.optJSONArray("lines")
+                if (lines != null) {
+                    val joined = (0 until lines.length()).joinToString("\n") {
+                        lines.optString(it)
+                    }
+                    if (joined.isNotBlank()) {
+                        return joined
+                    }
+                }
+                if (error != null) {
+                    return "(get_bridge_log error: $error)"
+                }
+                if (obj.has("tail") || obj.has("path")) {
+                    return "(bridge log empty)"
+                }
+            }
+            raw
+        } catch (_: Throwable) {
+            raw
         }
     }
 
@@ -344,10 +590,18 @@ class TaggingForegroundService : Service() {
         return extractAudioPaths(api.callAttr("inspect_folder", folderPath).toString())
     }
 
-    private fun downloadAndDownscaleCover(urlRaw: String?): ByteArray? {
+    private data class CoverResolution(
+        val bytes: ByteArray?,
+        val status: String,
+    )
+
+    private fun downloadAndDownscaleCover(urlRaw: String?): CoverResolution {
         val url = urlRaw?.trim().orEmpty()
-        if (url.isEmpty() || (!url.startsWith("https://") && !url.startsWith("http://"))) {
-            return null
+        if (url.isEmpty()) {
+            return CoverResolution(null, "not requested (no cover_url)")
+        }
+        if (!url.startsWith("https://") && !url.startsWith("http://")) {
+            return CoverResolution(null, "not requested (unsupported cover_url: $url)")
         }
         var connection: HttpURLConnection? = null
         return try {
@@ -358,22 +612,43 @@ class TaggingForegroundService : Service() {
                 setRequestProperty("User-Agent", USER_AGENT)
             }
             connection = conn
-            if (conn.responseCode !in 200..299) {
-                null
+            val statusCode = conn.responseCode
+            if (statusCode !in 200..299) {
+                CoverResolution(null, "download failed: HTTP $statusCode")
             } else {
                 val raw = conn.inputStream.use { it.readBytes() }
-                if (raw.isEmpty()) null else CoverDownscaler.downscaleToJpeg(raw)
+                if (raw.isEmpty()) {
+                    CoverResolution(null, "download failed: empty response body")
+                } else {
+                    val jpeg = CoverDownscaler.downscaleToJpeg(raw)
+                    if (jpeg == null) {
+                        CoverResolution(
+                            null,
+                            "downscale failed: raw=${raw.size} B not a decodable image",
+                        )
+                    } else {
+                        CoverResolution(
+                            jpeg,
+                            "downloaded raw=${raw.size} B -> jpeg=${jpeg.size} B",
+                        )
+                    }
+                }
             }
-        } catch (_: Throwable) {
-            null
+        } catch (t: Throwable) {
+            CoverResolution(
+                null,
+                "download/downscale failed: ${t.javaClass.simpleName}: ${t.message}\n" +
+                    Diagnostics.formatThrowable(t),
+            )
         } finally {
             connection?.disconnect()
         }
     }
 
-    private fun notifyMediaStore(resultJson: String) {
-        try {
-            val tagged = JSONObject(resultJson).optJSONArray("tagged") ?: return
+    private fun notifyMediaStore(resultJson: String): String {
+        return try {
+            val tagged = JSONObject(resultJson).optJSONArray("tagged")
+                ?: return "no tagged paths in result"
             val paths = ArrayList<String>(tagged.length())
             for (index in 0 until tagged.length()) {
                 val path = tagged.optString(index)
@@ -381,11 +656,15 @@ class TaggingForegroundService : Service() {
                     paths.add(path)
                 }
             }
-            if (paths.isNotEmpty()) {
+            if (paths.isEmpty()) {
+                "no tagged paths in result"
+            } else {
                 MediaStoreNotifier.scanPaths(applicationContext, paths)
+                "requested MediaScanner.scanFile for ${paths.size} path(s)"
             }
         } catch (t: Throwable) {
-            Log.w(TAG, "MediaStore notify failed", t)
+            "MediaScanner notify failed: ${t.javaClass.simpleName}: ${t.message}\n" +
+                Diagnostics.formatThrowable(t)
         }
     }
 
@@ -475,6 +754,7 @@ class TaggingForegroundService : Service() {
         private const val USER_AGENT = "BeetsAndroid/0.1"
         private const val CHANNEL_ID = "beets_tagging"
         private const val NOTIFICATION_ID = 101
+        private const val BRIDGE_LOG_MAX_LINES = 120
         private const val WAKE_LOCK_TIMEOUT_MS = 15L * 60L * 1000L
         private val UUID_REGEX = Regex(
             "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
