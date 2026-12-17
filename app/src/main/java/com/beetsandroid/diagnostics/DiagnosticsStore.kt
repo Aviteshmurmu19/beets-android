@@ -71,11 +71,13 @@ object DiagnosticsStore {
         targets.add(internalDiagnosticsFile(appContext))
 
         val results = ArrayList<String>()
-        for (file in targets) {
-            if (writeAtomically(file, markdown)) {
-                results.add("ok: ${file.absolutePath}")
-            } else {
-                results.add("FAILED: ${file.absolutePath}")
+        synchronized(lock) {
+            for (file in targets) {
+                if (writeAtomically(file, markdown)) {
+                    results.add("ok: ${file.absolutePath}")
+                } else {
+                    results.add("FAILED: ${file.absolutePath}")
+                }
             }
         }
         val status = results.joinToString("; ")

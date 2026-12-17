@@ -26,6 +26,20 @@ class DiagnosticsTest {
     }
 
     @Test
+    fun combineErrorWithTracebackAppendsPythonTracebackWhenPresent() {
+        val combined = Diagnostics.combineErrorWithTraceback(
+            "RuntimeError: runtime boom",
+            "Traceback (most recent call last):\n  File \"api.py\", line 1\nRuntimeError: runtime boom",
+        )
+        assertTrue(combined.contains("RuntimeError: runtime boom"))
+        assertTrue(combined.contains("Python traceback:"))
+        assertTrue(combined.contains("Traceback (most recent call last):"))
+        assertTrue(combined.contains("File \"api.py\""))
+        assertEquals("plain error", Diagnostics.combineErrorWithTraceback("plain error", null))
+        assertEquals("plain error", Diagnostics.combineErrorWithTraceback("plain error", "   "))
+    }
+
+    @Test
     fun formatBytesUsesHumanReadableUnits() {
         assertEquals("0 B", Diagnostics.formatBytes(0))
         assertEquals("512 B", Diagnostics.formatBytes(512))

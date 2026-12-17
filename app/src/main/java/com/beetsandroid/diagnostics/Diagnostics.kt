@@ -45,6 +45,12 @@ object Diagnostics {
 
     fun formatThrowable(t: Throwable): String = t.stackTraceToString()
 
+    fun combineErrorWithTraceback(primary: String, traceback: String?): String {
+        val base = primary.trim()
+        val trace = traceback?.trim()?.takeIf { it.isNotEmpty() } ?: return base
+        return "$base\nPython traceback:\n$trace"
+    }
+
     fun tailLines(text: String, maxLines: Int): String {
         if (maxLines <= 0) {
             return ""

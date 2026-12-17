@@ -232,9 +232,20 @@ class TaggingForegroundService : Service() {
             try {
                 val initResult = JSONObject(initJson)
                 if (!initResult.optBoolean("ok", false)) {
-                    initError = initResult.optString("error")
+                    val errorText = initResult.optString("error")
                         .takeIf { it.isNotBlank() }
                         ?: initJson
+                    val pyTraceback = if (
+                        initResult.has("traceback") && !initResult.isNull("traceback")
+                    ) {
+                        initResult.optString("traceback")
+                    } else {
+                        null
+                    }
+                    initError = Diagnostics.combineErrorWithTraceback(
+                        errorText,
+                        pyTraceback,
+                    )
                 }
             } catch (_: Throwable) {
                 initError = initJson
@@ -626,7 +637,8 @@ class TaggingForegroundService : Service() {
         } catch (t: Throwable) {
             CoverResolution(
                 null,
-                "download/downscale failed: ${t.javaClass.simpleName}: ${t.message}",
+                "download/downscale failed: ${t.javaClass.simpleName}: ${t.message}\n" +
+                    Diagnostics.formatThrowable(t),
             )
         } finally {
             connection?.disconnect()
@@ -651,7 +663,8 @@ class TaggingForegroundService : Service() {
                 "requested MediaScanner.scanFile for ${paths.size} path(s)"
             }
         } catch (t: Throwable) {
-            "MediaScanner notify failed: ${t.javaClass.simpleName}: ${t.message}"
+            "MediaScanner notify failed: ${t.javaClass.simpleName}: ${t.message}\n" +
+                Diagnostics.formatThrowable(t)
         }
     }
 
