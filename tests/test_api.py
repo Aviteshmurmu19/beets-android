@@ -31,6 +31,7 @@ def _reset_bridge_cache(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _make_m4a(path: Path, title: str, artist: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(
         [
             "ffmpeg",
@@ -56,6 +57,30 @@ def _make_m4a(path: Path, title: str, artist: str) -> Path:
     mf.lyrics = "[00:22.11] 飛び散る 恋のつぶては"
     mf.isrc = "JPFL08510330"
     mf.save()
+    return path
+
+
+def _make_tagless_m4a(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=44100:duration=1",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            str(path),
+        ],
+        check=True,
+    )
     return path
 
 
@@ -793,3 +818,406 @@ def test_find_matches_reports_error_for_unreadable_paths(tmp_path: Path) -> None
     assert "bad.m4a" in res["traceback"]
     assert len(res["tracebacks"]) == 1
     assert "Traceback (most recent call last)" in res["tracebacks"][0]
+
+
+def test_find_matches_untagged_album_infers_artist_and_folder_hint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api.init_bridge(str(tmp_path / "cache"))
+    folder = tmp_path / "Thriller 1982"
+    f1 = _make_tagless_m4a(folder / "01. Wanna Be Startin' Somethin'.m4a")
+    f2 = _make_tagless_m4a(folder / "02. Baby Be Mine.m4a")
+    infer_calls: list[dict[str, Any]] = []
+    album_calls: list[dict[str, Any]] = []
+
+    def fake_tag_item(
+        source: Any,
+        search_artist: str | None = None,
+        search_name: str | None = None,
+        search_ids: list[str] | None = None,
+    ) -> Proposal:
+        infer_calls.append(
+            {
+                "type": source.type,
+                "title": source.items[0].title,
+                "artist": source.items[0].artist,
+                "track": source.items[0].track,
+                "search_artist": search_artist,
+                "search_name": search_name,
+                "search_ids": list(search_ids or []),
+            }
+        )
+        info = TrackInfo(
+            title="Wanna Be Startin' Somethin'",
+            artist="Michael Jackson",
+            artists=["Michael Jackson"],
+            artist_id="artist-mj",
+            index=1,
+            medium=1,
+            medium_index=1,
+            medium_total=9,
+            length=362.0,
+            album="Thriller",
+            track_id="track-rec-1",
+        )
+        match = TrackMatch(
+            distance=Distance(),
+            info=info,
+            item=source.items[0],
+        )
+        return Proposal([match], Recommendation.strong)
+
+    def fake_tag_album(
+        source: Any,
+        search_artist: str | None = None,
+        search_name: str | None = None,
+        search_ids: list[str] | None = None,
+    ) -> Proposal:
+        album_calls.append(
+            {
+                "artist": search_artist,
+                "album": search_name,
+                "search_ids": list(search_ids or []),
+                "items": [
+                    (item.title, item.track, item.artist)
+                    for item in source.items
+                ],
+            }
+        )
+        return Proposal([], Recommendation.none)
+
+    monkeypatch.setattr(autotag, "tag_item", fake_tag_item)
+    monkeypatch.setattr(autotag, "tag_album", fake_tag_album)
+    res = json.loads(api.find_matches([str(f1), str(f2)]))
+
+    assert res["error"] is None
+    assert res["candidates"] == []
+    assert infer_calls == [
+        {
+            "type": "track",
+            "title": "Wanna Be Startin' Somethin'",
+            "artist": "",
+            "track": 1,
+            "search_artist": None,
+            "search_name": None,
+            "search_ids": [],
+        }
+    ]
+    assert album_calls == [
+        {
+            "artist": "Michael Jackson",
+            "album": "Thriller",
+            "search_ids": [],
+            "items": [
+                ("Wanna Be Startin' Somethin'", 1, ""),
+                ("Baby Be Mine", 2, ""),
+            ],
+        }
+    ]
+    # Filename metadata is only used in memory; files on disk stay untouched.
+    assert MediaFile(f1).title is None
+    assert MediaFile(f2).title is None
+
+
+def test_find_matches_explicit_artist_album_and_search_id_precedence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api.init_bridge(str(tmp_path / "cache"))
+    folder = tmp_path / "Thriller 1982"
+    f1 = _make_tagless_m4a(folder / "01. Wanna Be Startin' Somethin'.m4a")
+    captured: dict[str, Any] = {}
+
+    def fail_tag_item(*args: Any, **kwargs: Any) -> Proposal:
+        raise AssertionError("artist inference must be skipped")
+
+    def fake_tag_album(
+        source: Any,
+        search_artist: str | None = None,
+        search_name: str | None = None,
+        search_ids: list[str] | None = None,
+    ) -> Proposal:
+        captured["artist"] = search_artist
+        captured["album"] = search_name
+        captured["search_ids"] = list(search_ids or [])
+        return Proposal([], Recommendation.none)
+
+    monkeypatch.setattr(autotag, "tag_item", fail_tag_item)
+    monkeypatch.setattr(autotag, "tag_album", fake_tag_album)
+    res = json.loads(
+        api.find_matches(
+            [str(f1)],
+            search_id="release-mbid",
+            artist="Michael Jackson",
+            album="Thriller",
+        )
+    )
+
+    assert res["error"] is None
+    assert captured == {
+        "artist": "Michael Jackson",
+        "album": "Thriller",
+        "search_ids": ["release-mbid"],
+    }
+
+
+def test_find_matches_explicit_album_still_infers_missing_artist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api.init_bridge(str(tmp_path / "cache"))
+    folder = tmp_path / "Thriller 1982"
+    f1 = _make_tagless_m4a(folder / "01. Wanna Be Startin' Somethin'.m4a")
+    captured: dict[str, Any] = {}
+
+    def fake_tag_item(
+        source: Any,
+        search_artist: str | None = None,
+        search_name: str | None = None,
+        search_ids: list[str] | None = None,
+    ) -> Proposal:
+        info = TrackInfo(
+            title=source.items[0].title,
+            artist="Michael Jackson",
+            artists=["Michael Jackson", "Paul McCartney"],
+            artist_id="artist-mj",
+            index=1,
+            medium=1,
+            medium_index=1,
+            medium_total=9,
+            length=240.0,
+            track_id="track-rec-1",
+        )
+        return Proposal(
+            [TrackMatch(Distance(), info, source.items[0])],
+            Recommendation.strong,
+        )
+
+    def fake_tag_album(
+        source: Any,
+        search_artist: str | None = None,
+        search_name: str | None = None,
+        search_ids: list[str] | None = None,
+    ) -> Proposal:
+        captured["artist"] = search_artist
+        captured["album"] = search_name
+        captured["search_ids"] = list(search_ids or [])
+        return Proposal([], Recommendation.none)
+
+    monkeypatch.setattr(autotag, "tag_item", fake_tag_item)
+    monkeypatch.setattr(autotag, "tag_album", fake_tag_album)
+    res = json.loads(api.find_matches([str(f1)], album="Greatest Hits"))
+
+    assert res["error"] is None
+    assert captured == {
+        "artist": "Michael Jackson",
+        "album": "Greatest Hits",
+        "search_ids": [],
+    }
+
+
+def test_find_matches_inference_failure_falls_back_gracefully(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api.init_bridge(str(tmp_path / "cache"))
+    folder = tmp_path / "Thriller (1982)"
+    f1 = _make_tagless_m4a(folder / "01. Wanna Be Startin' Somethin'.m4a")
+    captured: dict[str, Any] = {}
+
+    def boom_tag_item(*args: Any, **kwargs: Any) -> Proposal:
+        raise RuntimeError("recording search unavailable")
+
+    def fake_tag_album(
+        source: Any,
+        search_artist: str | None = None,
+        search_name: str | None = None,
+        search_ids: list[str] | None = None,
+    ) -> Proposal:
+        captured["artist"] = search_artist
+        captured["album"] = search_name
+        captured["search_ids"] = list(search_ids or [])
+        return Proposal([], Recommendation.none)
+
+    monkeypatch.setattr(autotag, "tag_item", boom_tag_item)
+    monkeypatch.setattr(autotag, "tag_album", fake_tag_album)
+    res = json.loads(api.find_matches([str(f1)]))
+
+    assert res["error"] is None
+    assert captured == {
+        "artist": None,
+        "album": "Thriller",
+        "search_ids": [],
+    }
+
+
+def test_find_matches_fills_only_missing_metadata_from_filenames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api.init_bridge(str(tmp_path / "cache"))
+    folder = tmp_path / "Mix 2024"
+    tagged = _make_m4a(
+        folder / "05 - Wrong Artist - Wrong Title.m4a",
+        "Existing Title",
+        "Existing Artist",
+    )
+    tagless_track = _make_tagless_m4a(folder / "02. Baby Be Mine.m4a")
+    tagless_artist = _make_tagless_m4a(
+        folder / "07 - Michael Jackson - Thriller.m4a"
+    )
+    captured: dict[str, Any] = {}
+
+    def fail_tag_item(*args: Any, **kwargs: Any) -> Proposal:
+        raise AssertionError("inference must be skipped with explicit artist")
+
+    def fake_tag_album(
+        source: Any,
+        search_artist: str | None = None,
+        search_name: str | None = None,
+        search_ids: list[str] | None = None,
+    ) -> Proposal:
+        captured["items"] = {
+            Path(os.fsdecode(item.path)).name: (
+                item.title,
+                item.track,
+                item.artist,
+            )
+            for item in source.items
+        }
+        return Proposal([], Recommendation.none)
+
+    monkeypatch.setattr(autotag, "tag_item", fail_tag_item)
+    monkeypatch.setattr(autotag, "tag_album", fake_tag_album)
+    res = json.loads(
+        api.find_matches(
+            [str(tagged), str(tagless_track), str(tagless_artist)],
+            artist="Explicit Artist",
+            album="Explicit Album",
+        )
+    )
+
+    assert res["error"] is None
+    assert captured["items"] == {
+        "05 - Wrong Artist - Wrong Title.m4a": (
+            "Existing Title",
+            5,
+            "Existing Artist",
+        ),
+        "02. Baby Be Mine.m4a": ("Baby Be Mine", 2, ""),
+        "07 - Michael Jackson - Thriller.m4a": (
+            "Thriller",
+            7,
+            "Michael Jackson",
+        ),
+    }
+
+
+@pytest.mark.parametrize(
+    ("stem", "expected"),
+    [
+        ("01 - Thriller", {"track": "1", "title": "Thriller"}),
+        (
+            "01 - Michael Jackson - Thriller",
+            {"track": "1", "artist": "Michael Jackson", "title": "Thriller"},
+        ),
+        (
+            "Michael Jackson - Thriller",
+            {"artist": "Michael Jackson", "title": "Thriller"},
+        ),
+        ("01. Thriller", {"track": "1", "title": "Thriller"}),
+    ],
+)
+def test_parse_filename_metadata_handles_numeric_hyphen_titles(
+    stem: str, expected: dict[str, str]
+) -> None:
+    assert api._parse_filename_metadata(stem) == expected
+
+
+def test_find_matches_numeric_hyphen_filename_keeps_empty_artist_for_inference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api.init_bridge(str(tmp_path / "cache"))
+    folder = tmp_path / "Thriller 1982"
+    f1 = _make_tagless_m4a(folder / "01 - Thriller.m4a")
+    infer_calls: list[dict[str, Any]] = []
+    album_calls: list[dict[str, Any]] = []
+
+    def fake_tag_item(
+        source: Any,
+        search_artist: str | None = None,
+        search_name: str | None = None,
+        search_ids: list[str] | None = None,
+    ) -> Proposal:
+        item = source.items[0]
+        infer_calls.append(
+            {
+                "title": item.title,
+                "artist": item.artist,
+                "track": item.track,
+            }
+        )
+        info = TrackInfo(
+            title="Thriller",
+            artist="Michael Jackson",
+            artists=["Michael Jackson"],
+            artist_id="artist-mj",
+            index=1,
+            medium=1,
+            medium_index=1,
+            medium_total=9,
+            length=358.0,
+            track_id="track-rec-1",
+        )
+        return Proposal(
+            [TrackMatch(Distance(), info, item)],
+            Recommendation.strong,
+        )
+
+    def fake_tag_album(
+        source: Any,
+        search_artist: str | None = None,
+        search_name: str | None = None,
+        search_ids: list[str] | None = None,
+    ) -> Proposal:
+        album_calls.append(
+            {
+                "artist": search_artist,
+                "album": search_name,
+                "items": [
+                    (item.title, item.track, item.artist)
+                    for item in source.items
+                ],
+            }
+        )
+        return Proposal([], Recommendation.none)
+
+    monkeypatch.setattr(autotag, "tag_item", fake_tag_item)
+    monkeypatch.setattr(autotag, "tag_album", fake_tag_album)
+    res = json.loads(api.find_matches([str(f1)]))
+
+    assert res["error"] is None
+    assert infer_calls == [
+        {"title": "Thriller", "artist": "", "track": 1}
+    ]
+    assert album_calls == [
+        {
+            "artist": "Michael Jackson",
+            "album": "Thriller",
+            "items": [("Thriller", 1, "")],
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("folder", "expected"),
+    [
+        ("Thriller 1982", "Thriller"),
+        ("Thriller (1982)", "Thriller"),
+        ("Thriller [1982]", "Thriller"),
+        ("Thriller - 1982", "Thriller"),
+        ("Thriller (1982 Deluxe Edition)", "Thriller"),
+        ("Thriller", "Thriller"),
+    ],
+)
+def test_album_hint_from_paths_strips_trailing_year_and_brackets(
+    tmp_path: Path, folder: str, expected: str
+) -> None:
+    paths = [str(tmp_path / folder / "01. Song.m4a")]
+    assert api._album_hint_from_paths(paths) == expected
