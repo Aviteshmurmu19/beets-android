@@ -13,13 +13,22 @@ future devices; its `lib/arm64-v8a/*.so` alignment is gated in CI.
 in `TEAM_CHAT.md`. Debug APK install requires the owner's tap on the device.
 
 ## Preconditions
-- Both Stage 3A PRs are merged to `main` (Python `beets_bridge` Tasks 2–4 and
-  Android/CI Tasks 5–8), and the `main` CI run is green.
+- All Stage 3A PRs (#1–#10) are merged to `main` (Python `beets_bridge`
+  Tasks 2–4, Android/CI Tasks 5–8, diagnostics, untagged Find Matches fix,
+  Android 7 ISRG trust + error-reporting fix), and the `main` CI run is green.
 - Download the `beets-android-legacyV7a-debug` artifact from that run and
-  extract `app-legacyV7a-debug.apk`.
+  extract `app-legacyV7a-debug.apk`. Builds after `2bd47f3` include the bundled
+  Let's Encrypt ISRG Root X1/X2 trust anchors (`res/raw/isrg_root_*.pem` +
+  `res/xml/network_security_config.xml`) needed to download cover art on
+  Android 7.0.
 - Prepare a disposable album copy on the phone under
   `/storage/emulated/0/Music/To_Convert` (include at least one `.m4a` with
   existing synced lyrics and ISRC, plus one `.flac` for cover clearing).
+  Note: the 2026-12-17 Moto G4 smoke only had a tagless 9-MP3 Thriller album
+  folder; `.m4a` lyrics/ISRC and `.flac` checks remain device-unverified and
+  are covered by unit tests. Tagless files need an album-like folder name or
+  filename track/title hints (`01. Title.mp3` / `01 - Title.mp3`); arbitrary
+  tagless singles with non-album names cannot be identified without tags/URL.
 
 ## 6-step hardware checklist
 
@@ -52,13 +61,20 @@ in `TEAM_CHAT.md`. Debug APK install requires the owner's tap on the device.
      WakeLock path is exercised.
    - Unlock and confirm progress/completion JSON shows `tagged` paths and no
      unexpected `errors`; confirm no `.*.tmp` leftovers in the album folder.
+   - Check `coverStatus`: with network + ISRG roots it should read
+     `downloaded raw=… B -> jpeg=… B` (existing embedded art is preserved by
+     `overwrite_cover=false`/`if_empty=True`); on success `Service State`/
+     `Last Error`/`Error Stack Trace` stay `(none)`, while failures now
+     populate `error`/`errorStackTrace` and the UI red error section.
    - Optional cancellation check: run Apply again on a copy and tap **Cancel**
      mid-write; confirm `cancelled: true` and remaining files were not modified.
 
 5. **Verify tags and MediaStore refresh**
    - Open Namida or Poweramp and rescan/refresh; confirm updated title, artist,
      album, track/year, cover art, and MusicBrainz IDs appear without manual
-     file-browser copy.
+     file-browser copy. (2026-12-17 smoke: MediaStore scan requested for 9
+     paths; on-device raw ID3v2.4 probe verified title/artist/album/track/
+     date/MBIDs and preserved 77,317 B APIC; visual player check optional.)
    - Inspect one previously tagged `.m4a`: synced lyrics (`©lyr`), ISRC, and
      replaygain fields must still be present; confirm the 6 MusicBrainz
      freeform atoms were written.

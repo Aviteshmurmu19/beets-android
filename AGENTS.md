@@ -14,6 +14,12 @@ before changing anything.
   (Tasks 1–8). Execute task-by-task; one fresh reviewer pass per task.
 - Prerequisite (met): Plan 1 `/shims/simple/` index live at
   `https://aviteshmurmu19.github.io/beets-android-wheels/shims/simple/`.
+- **Stage 3A is COMPLETE (2026-12-17):** PRs #1–#10 merged; Moto G4 Plus
+  (`legacyV7a`, `main` `f453aba`) smoke attempt 2 **FINAL PASS** — self-test,
+  URL-less untagged Find Matches, Apply 9/9 tags + MBIDs, cover download
+  (Android 7 TLS trust fixed), MediaStore scan, traceback-rich diagnostics.
+  Evidence lives in Drive workspace `handover-2026-12-17/` and
+  `reports/latest-status.md`.
 - Stage 3B (full multi-screen tagger UI, SAF/Google Play, signed releases,
   optional ffmpeg) is a separate future plan — do not start it here.
 
@@ -54,6 +60,30 @@ before changing anything.
 11. **Environment:** `UV_CACHE_DIR=/tmp/opencode/uv-cache`,
     `UV_PROJECT_ENVIRONMENT=/tmp/opencode/beets-android-venv`; work on local SSD
     clone `/content/work/beets-android*`, never on Drive FUSE.
+12. **Android 7.0 TLS trust for cover downloads:** keep
+    `app/src/main/res/raw/isrg_root_x1.pem` + `isrg_root_x2.pem`,
+    `app/src/main/res/xml/network_security_config.xml` (trust anchors `system`,
+    `@raw/isrg_root_x1`, `@raw/isrg_root_x2`), and manifest
+    `android:networkSecurityConfig="@xml/network_security_config"`. Android 7.0
+    `/system/etc/security/cacerts` lacks Let's Encrypt ISRG roots used by
+    `coverartarchive.org`; never substitute a trust-all TLS manager.
+    `tests/test_app_assets.py` pins the official cert fingerprints/config.
+13. **Error-reporting contract:** any fatal or non-fatal failure — cover
+    download/downscale, MediaStore notify, Kotlin exceptions, or Python JSON
+    `error`/`traceback`/`tracebacks`/`errors[]` from self-test/find_matches/
+    apply_match — must be promoted into `ServiceState.error` /
+    `errorStackTrace` (UI red error, `Last Error`, `Error Stack Trace`) and the
+    service log via `diagnostics/ErrorReporting.kt`, while preserving partial
+    `lastJson`/`tagged` results. Never report an exception only in a status
+    field (`coverStatus`/`mediaStoreStatus`) or only in catch logs.
+14. **Untagged Find Matches contract:** `find_matches` fills missing
+    title/track/artist from filenames only when tags are absent; when
+    `search_id` is absent it infers a missing artist via MusicBrainz recording
+    lookup and derives the album hint from the common parent folder (strip
+    trailing year/brackets). Explicit `search_id`/`artist`/`album` win; tagged
+    songs stay unchanged; unit tests must stay network-free (mock `autotag`).
+    Parser note: numeric-leading hyphen filenames (`01 - Thriller`) are
+    track/title, tradeoff for `50 Cent - In Da Club`; see `python/AGENTS.md`.
 
 ## Required skills — load BEFORE starting your dedicated task
 
@@ -93,3 +123,23 @@ violation; every subagent prompt must explicitly require this.
 Update after every task and every failed CI run; five sections, under 120 lines:
 1. Stage & current goal; 2. State (branch, SHA, PR, CI run); 3. Checks run;
 4. Verbatim failure excerpt (or "none"); 5. Next single step / blocker. No secrets.
+
+## Device diagnostics & debugging (Moto G4 Plus, Android 7.0)
+- Full report: `/storage/emulated/0/Android/data/com.beetsandroid/files/diagnostics/latest.md`
+  (internal copy `filesDir/diagnostics/latest.md`), pullable from Termux via
+  `phone-ssh 'cat /sdcard/Android/data/com.beetsandroid/files/diagnostics/latest.md'`.
+  Service log `filesDir/logs/service.log` (not Termux-readable directly; tail is
+  embedded in `latest.md`); Python bridge log `cacheDir/beets_bridge/logs/bridge.jsonl`.
+  `latest.md` persists after every action and on **Copy Diagnostics**.
+- Old APK installed? Check `base.apk` size/mtime under adopted storage or pull
+  `latest.md`; debug install requires owner tap via `termux-open ...apk`.
+- Network/MusicBrainz lookup can take ~25–31 s on device for untagged albums
+  (artist inference + album search); the UI/worker may be foreground-locked.
+- Android 7.0 cannot validate `coverartarchive.org` without bundled ISRG roots;
+  if cover fails, `Cover Status`/`Error Stack Trace` must show the TLS cause.
+- Tests: `uv run pytest -q` (Python + static assets, currently 70), JVM unit
+  tests run in CI (`ErrorReportingTest`, `DiagnosticsTest`,
+  `CoverDownscalerTest`, `StoragePermissionsTest`). Local Gradle/APK builds are
+  forbidden; push branch and let GitHub Actions build.
+- Plan/architecture details for a fresh agent: Stage 3A is complete; key map is
+  in `reports/latest-status.md` and Drive `handover-2026-12-17/handover.md`.
