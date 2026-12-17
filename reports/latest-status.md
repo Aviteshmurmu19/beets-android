@@ -42,7 +42,7 @@
   `latest.md` pulled via `phone-ssh`; tagged samples Dawn FM and After Hours
   match correctly; tagless Thriller Find Matches returned Samurai Champloo.
 - Fix branch local gates:
-  - `uv run pytest -q` → 62 passed in 10.86s
+  - `uv run pytest -q` → 67 passed in 12.26s
   - `uv run ruff check python scripts tests` → All checks passed
   - `actionlint`, `yamllint` (relaxed/140), `shellcheck colab/bootstrap.sh` clean
   - New tests confirmed RED then GREEN: untagged album inference + folder hint,

@@ -241,12 +241,13 @@ _FILENAME_PATTERNS = (
         r"^(?P<track>\d+)\.?\s*-\s*(?P<artist>.+?)\s*-\s*"
         r"(?P<title>.+?)(?:\s*-\s*(?P<tag>.*))?$"
     ),
+    # 01. Title / 01 - Title / 01_Title (numeric prefix wins over
+    # "Artist - Title" so "01 - Thriller" stays a track/title pair).
+    re.compile(r"^(?P<track>\d+)\.?[\s_-]+(?P<title>.+)$"),
     # Artist - Title
     re.compile(
         r"^(?P<artist>.+?)\s*-\s*(?P<title>.+?)(?:\s*-\s*(?P<tag>.*))?$"
     ),
-    # 01. Title / 01 - Title / 01_Title
-    re.compile(r"^(?P<track>\d+)\.?[\s_-]+(?P<title>.+)$"),
     # Title by Artist
     re.compile(r"^(?P<title>.+?)\s+by\s+(?P<artist>.+)$", re.IGNORECASE),
     # Title only
@@ -265,11 +266,15 @@ def _parse_filename_metadata(stem: str) -> dict[str, str] | None:
     for pattern in _FILENAME_PATTERNS:
         match = pattern.match(stem)
         if match:
-            return {
-                key: value.strip()
-                for key, value in match.groupdict().items()
-                if value is not None and value.strip()
-            }
+            parsed: dict[str, str] = {}
+            for key, value in match.groupdict().items():
+                if value is None or not value.strip():
+                    continue
+                cleaned = value.strip()
+                if key == "track":
+                    cleaned = str(int(cleaned))
+                parsed[key] = cleaned
+            return parsed
     return None
 
 

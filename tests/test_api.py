@@ -1110,6 +1110,102 @@ def test_find_matches_fills_only_missing_metadata_from_filenames(
 
 
 @pytest.mark.parametrize(
+    ("stem", "expected"),
+    [
+        ("01 - Thriller", {"track": "1", "title": "Thriller"}),
+        (
+            "01 - Michael Jackson - Thriller",
+            {"track": "1", "artist": "Michael Jackson", "title": "Thriller"},
+        ),
+        (
+            "Michael Jackson - Thriller",
+            {"artist": "Michael Jackson", "title": "Thriller"},
+        ),
+        ("01. Thriller", {"track": "1", "title": "Thriller"}),
+    ],
+)
+def test_parse_filename_metadata_handles_numeric_hyphen_titles(
+    stem: str, expected: dict[str, str]
+) -> None:
+    assert api._parse_filename_metadata(stem) == expected
+
+
+def test_find_matches_numeric_hyphen_filename_keeps_empty_artist_for_inference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api.init_bridge(str(tmp_path / "cache"))
+    folder = tmp_path / "Thriller 1982"
+    f1 = _make_tagless_m4a(folder / "01 - Thriller.m4a")
+    infer_calls: list[dict[str, Any]] = []
+    album_calls: list[dict[str, Any]] = []
+
+    def fake_tag_item(
+        source: Any,
+        search_artist: str | None = None,
+        search_name: str | None = None,
+        search_ids: list[str] | None = None,
+    ) -> Proposal:
+        item = source.items[0]
+        infer_calls.append(
+            {
+                "title": item.title,
+                "artist": item.artist,
+                "track": item.track,
+            }
+        )
+        info = TrackInfo(
+            title="Thriller",
+            artist="Michael Jackson",
+            artists=["Michael Jackson"],
+            artist_id="artist-mj",
+            index=1,
+            medium=1,
+            medium_index=1,
+            medium_total=9,
+            length=358.0,
+            track_id="track-rec-1",
+        )
+        return Proposal(
+            [TrackMatch(Distance(), info, item)],
+            Recommendation.strong,
+        )
+
+    def fake_tag_album(
+        source: Any,
+        search_artist: str | None = None,
+        search_name: str | None = None,
+        search_ids: list[str] | None = None,
+    ) -> Proposal:
+        album_calls.append(
+            {
+                "artist": search_artist,
+                "album": search_name,
+                "items": [
+                    (item.title, item.track, item.artist)
+                    for item in source.items
+                ],
+            }
+        )
+        return Proposal([], Recommendation.none)
+
+    monkeypatch.setattr(autotag, "tag_item", fake_tag_item)
+    monkeypatch.setattr(autotag, "tag_album", fake_tag_album)
+    res = json.loads(api.find_matches([str(f1)]))
+
+    assert res["error"] is None
+    assert infer_calls == [
+        {"title": "Thriller", "artist": "", "track": 1}
+    ]
+    assert album_calls == [
+        {
+            "artist": "Michael Jackson",
+            "album": "Thriller",
+            "items": [("Thriller", 1, "")],
+        }
+    ]
+
+
+@pytest.mark.parametrize(
     ("folder", "expected"),
     [
         ("Thriller 1982", "Thriller"),
