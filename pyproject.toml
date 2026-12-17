@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "beets-android"
+version = "0.1.0"
+description = "Headless beets_bridge and minimal Stage 3A Smoke APK for beets-android"
+requires-python = ">=3.11.5"
+dependencies = [
+    "beets==2.15.0",
+    "loguru>=0.7",
+    "mediafile>=0.18.0",
+    "mutagen>=1.48.0",
+    "pyelftools>=0.31",
+]
+
+# Keep both dependency lists in sync (same rationale as Repo 1):
+# dependency-groups serves `uv run pytest/ruff`; optional-dependencies serves
+# `uv sync --extra dev` in colab/bootstrap.sh and CI.
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.8",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.8",
+]
+
+[[tool.uv.index]]
+name = "beets-android-shims"
+url = "https://aviteshmurmu19.github.io/beets-android-wheels/shims/simple/"
+
+[tool.uv]
+index-strategy = "unsafe-best-match"
+
+[tool.pytest.ini_options]
+pythonpath = ["python", "."]
+
+[tool.hatch.build.targets.wheel]
+packages = ["python/beets_bridge"]
