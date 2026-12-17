@@ -1,5 +1,7 @@
 """Tests pinning Review Focus #1 (same-FS atomic tagging) and #2 (FLAC art clear)."""
 
+import errno
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -99,6 +101,32 @@ def test_atomic_tag_file_success_swaps_in_mutated_copy(tmp_path: Path) -> None:
     assert MediaFile(target).title == "tagged-in-cache"
     assert target.read_bytes() != before
     # No temp leftovers in either directory.
+    assert list(music_dir.glob("*.tmp")) == []
+    assert list(cache_dir.iterdir()) == []
+
+
+def test_atomic_tag_file_propagates_streaming_oserror_and_cleans_tmp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    music_dir = tmp_path / "music"
+    cache_dir = tmp_path / "cache"
+    music_dir.mkdir()
+    cache_dir.mkdir()
+    target = _make_audio(music_dir / "track.flac", "flac")
+    before = target.read_bytes()
+
+    def failing_copyfileobj(
+        src: object, dst: object, *args: object, **kwargs: object
+    ) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(shutil, "copyfileobj", failing_copyfileobj)
+
+    with pytest.raises(OSError, match="No space left on device") as exc_info:
+        atomic_tag_file(target, cache_dir, lambda _: None)
+
+    assert exc_info.value.errno == errno.ENOSPC
+    assert target.read_bytes() == before
     assert list(music_dir.glob("*.tmp")) == []
     assert list(cache_dir.iterdir()) == []
 

@@ -46,15 +46,17 @@ def atomic_tag_file(
     try:
         shutil.copy2(target, cache_copy)
         mutator(cache_copy)
-        fd = os.open(sibling_tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            with open(cache_copy, "rb") as src, os.fdopen(fd, "wb") as dst:
+        with open(cache_copy, "rb") as src:
+            fd = os.open(sibling_tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                dst = os.fdopen(fd, "wb")
+            except BaseException:
+                os.close(fd)
+                raise
+            with dst:
                 shutil.copyfileobj(src, dst)
                 dst.flush()
                 os.fsync(dst.fileno())
-        except BaseException:
-            os.close(fd) if not fd.closed else None
-            raise
         os.replace(sibling_tmp, target)
     finally:
         _unlink_quietly(cache_copy)
