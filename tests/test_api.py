@@ -655,6 +655,7 @@ def test_find_matches_singleton_serializes_track_candidate(
     assert "albumartist" in cand
     assert cand["artist"] == "杏里"
     assert cand["mb_albumid"] == "album-9"
+    assert cand["mb_albumartistid"] == "artist-mbid"
     assert (
         cand["cover_url"]
         == "https://coverartarchive.org/release/album-9/front-1200"

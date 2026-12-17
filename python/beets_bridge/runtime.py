@@ -74,6 +74,8 @@ def init_runtime(cache_dir: Path, user_agent: str = "BeetsAndroid/0.1") -> None:
         if _INITIALIZED:
             return
 
+        configure_logging()
+
         Path(cache_dir).mkdir(parents=True, exist_ok=True)
 
         config["import"]["write"] = False

@@ -1,7 +1,9 @@
 """Tests pinning Review Focus #1 (same-FS atomic tagging) and #2 (FLAC art clear)."""
 
 import errno
+import os
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 
@@ -127,6 +129,90 @@ def test_atomic_tag_file_propagates_streaming_oserror_and_cleans_tmp(
 
     assert exc_info.value.errno == errno.ENOSPC
     assert target.read_bytes() == before
+    assert list(music_dir.glob("*.tmp")) == []
+    assert list(cache_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize("mode", [0o664, 0o640, 0o444])
+def test_atomic_tag_file_preserves_target_mode(
+    tmp_path: Path, mode: int
+) -> None:
+    music_dir = tmp_path / "music"
+    cache_dir = tmp_path / "cache"
+    music_dir.mkdir()
+    cache_dir.mkdir()
+    target = _make_audio(music_dir / "track.flac", "flac")
+    target.chmod(mode)
+
+    def mutator(work_copy: Path) -> None:
+        mf = MediaFile(work_copy)
+        mf.title = "mode-preserved"
+        mf.save()
+
+    atomic_tag_file(target, cache_dir, mutator)
+
+    assert stat.S_IMODE(target.stat().st_mode) == mode
+    assert MediaFile(target).title == "mode-preserved"
+    assert list(music_dir.glob("*.tmp")) == []
+    assert list(cache_dir.iterdir()) == []
+
+
+def test_atomic_tag_file_tolerates_fchmod_failure_with_0600_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    music_dir = tmp_path / "music"
+    cache_dir = tmp_path / "cache"
+    music_dir.mkdir()
+    cache_dir.mkdir()
+    target = _make_audio(music_dir / "track.flac", "flac")
+    target.chmod(0o664)
+    fchmod_modes: list[int] = []
+
+    def deny_fchmod(fd: int, mode: int) -> None:
+        fchmod_modes.append(mode)
+        raise OSError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(os, "fchmod", deny_fchmod)
+
+    def mutator(work_copy: Path) -> None:
+        mf = MediaFile(work_copy)
+        mf.title = "fchmod-tolerated"
+        mf.save()
+
+    atomic_tag_file(target, cache_dir, mutator)
+
+    assert fchmod_modes == [0o664]
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert MediaFile(target).title == "fchmod-tolerated"
+    assert list(music_dir.glob("*.tmp")) == []
+    assert list(cache_dir.iterdir()) == []
+
+
+def test_atomic_tag_file_falls_back_to_0600_when_target_stat_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    music_dir = tmp_path / "music"
+    cache_dir = tmp_path / "cache"
+    music_dir.mkdir()
+    cache_dir.mkdir()
+    target = _make_audio(music_dir / "track.flac", "flac")
+    real_stat = Path.stat
+
+    def fail_target_stat(self: Path, *args: object, **kwargs: object):
+        if self == target:
+            raise OSError(errno.ESTALE, "Stale file handle")
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", fail_target_stat)
+
+    def mutator(work_copy: Path) -> None:
+        mf = MediaFile(work_copy)
+        mf.title = "stat-fallback"
+        mf.save()
+
+    atomic_tag_file(target, cache_dir, mutator)
+
+    assert stat.S_IMODE(os.stat(target).st_mode) == 0o600
     assert list(music_dir.glob("*.tmp")) == []
     assert list(cache_dir.iterdir()) == []
 

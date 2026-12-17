@@ -514,7 +514,12 @@ def _serialize_track_candidate(match: Any, info: Any) -> dict[str, Any]:
         info, data, "mb_releasegroupid", "releasegroup_id"
     )
     mb_albumartistid = _info_text(
-        info, data, "mb_albumartistid", "albumartist_id"
+        info,
+        data,
+        "mb_albumartistid",
+        "artist_id",
+        "mb_artistid",
+        "albumartist_id",
     )
     return {
         "album": _info_text(info, data, "album"),

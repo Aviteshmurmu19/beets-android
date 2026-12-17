@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 from collections.abc import Callable
 from pathlib import Path
 from uuid import uuid4
@@ -41,10 +42,20 @@ def atomic_tag_file(
     """
     target = Path(target)
     cache_dir = Path(cache_dir)
+    try:
+        target_mode = stat.S_IMODE(target.stat().st_mode)
+    except OSError as exc:
+        logger.debug("could not stat target {}: {}", target, exc)
+        target_mode = 0o600
     cache_copy = cache_dir / f".{target.stem}.{uuid4().hex}{target.suffix}"
     sibling_tmp = target.parent / f".{target.name}.{uuid4().hex}{_TMP_SUFFIX}"
     try:
         shutil.copy2(target, cache_copy)
+        try:
+            cache_mode = stat.S_IMODE(cache_copy.stat().st_mode)
+            os.chmod(cache_copy, cache_mode | stat.S_IWUSR)
+        except OSError as exc:
+            logger.debug("could not make cache copy writable {}: {}", cache_copy, exc)
         mutator(cache_copy)
         with open(cache_copy, "rb") as src:
             fd = os.open(sibling_tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -56,6 +67,10 @@ def atomic_tag_file(
             with dst:
                 shutil.copyfileobj(src, dst)
                 dst.flush()
+                try:
+                    os.fchmod(dst.fileno(), target_mode)
+                except OSError as exc:
+                    logger.debug("could not preserve mode for {}: {}", target, exc)
                 os.fsync(dst.fileno())
         os.replace(sibling_tmp, target)
     finally:

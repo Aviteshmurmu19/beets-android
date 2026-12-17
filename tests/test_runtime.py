@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from beets import config, plugins
-from beets_bridge import runtime
+from beets_bridge import api, runtime
 from beets_bridge.runtime import (
     FORBIDDEN_FETCHART_KEYS,
     configure_logging,
@@ -20,6 +20,13 @@ from loguru import logger
 def _reset_init_guard(monkeypatch: pytest.MonkeyPatch) -> None:
     """Simulate a fresh process for the module-level one-time init guard."""
     monkeypatch.setattr(runtime, "_INITIALIZED", False)
+
+
+def _live_handler_diagnose_flags() -> list[bool]:
+    return [
+        bool(handler._exception_formatter._diagnose)
+        for handler in logger._core.handlers.values()
+    ]
 
 
 def test_init_runtime_is_idempotent_and_forbids_pil_fetchart_keys(tmp_path: Path):
@@ -90,6 +97,36 @@ def test_init_runtime_configures_global_config_once(tmp_path: Path):
     # A second call must not mutate process-global config per session.
     init_runtime(tmp_path, user_agent="OtherAgent/9.9")
     assert config["musicbrainz"]["useragent"].as_str() == "BeetsAndroidTest/0.1"
+
+
+def test_init_runtime_configures_logging_with_diagnose_false_once(tmp_path: Path):
+    logger.remove()
+    logger.add(sys.stderr)
+    assert _live_handler_diagnose_flags() == [True]
+
+    init_runtime(tmp_path, user_agent="BeetsAndroidTest/0.1")
+
+    flags = _live_handler_diagnose_flags()
+    assert flags
+    assert all(flag is False for flag in flags)
+    handler_count = len(logger._core.handlers)
+    init_runtime(tmp_path, user_agent="BeetsAndroidTest/0.1")
+    assert len(logger._core.handlers) == handler_count
+
+
+def test_init_bridge_configures_logging_without_duplicate_sinks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(api, "_CACHE_DIR", None)
+    logger.remove()
+    logger.add(sys.stderr)
+    assert _live_handler_diagnose_flags() == [True]
+
+    assert json.loads(api.init_bridge(str(tmp_path / "cache"))) == {"ok": True}
+    assert _live_handler_diagnose_flags() == [False]
+    handler_count = len(logger._core.handlers)
+    assert json.loads(api.init_bridge(str(tmp_path / "cache"))) == {"ok": True}
+    assert len(logger._core.handlers) == handler_count
 
 
 def test_configure_logging_sets_diagnose_false_on_every_sink(
