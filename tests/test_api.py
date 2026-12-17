@@ -122,6 +122,7 @@ def test_run_self_test_reports_ok_and_pure_python_shims(tmp_path: Path) -> None:
     assert res["checks"]["assign_items"] is True
     assert res["checks"]["levenshtein_cjk"] is True
     assert res["checks"]["atomic_m4a_roundtrip"] is True
+    assert res["error"] is None
     assert res["diagnostics"]["cache_dir"] == str(tmp_path / "cache")
     assert res["diagnostics"]["log_path"] == str(
         tmp_path / "cache" / "logs" / "bridge.jsonl"
@@ -194,6 +195,31 @@ def test_get_bridge_log_returns_bounded_tail_and_missing_is_empty(
     assert missing["error"] is None
     assert missing["tail"] == ""
     assert missing["path"].endswith("logs/bridge.jsonl")
+    assert not (tmp_path / "missing").exists()
+
+
+def test_run_self_test_includes_traceback_for_shim_import_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = tmp_path / "cache"
+    api.init_bridge(str(cache))
+    real_import = api.importlib.import_module
+
+    def fail_yaml(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "yaml":
+            raise ImportError("libyaml load failed")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(api.importlib, "import_module", fail_yaml)
+    res = json.loads(api.run_self_test(str(cache)))
+
+    assert res["ok"] is False
+    assert res["shims"]["yaml"] == ""
+    assert all(res["checks"].values())
+    assert "import yaml: libyaml load failed" in res["error"]
+    assert len(res["tracebacks"]) == 1
+    assert "ImportError" in res["tracebacks"][0]
+    assert "libyaml load failed" in res["tracebacks"][0]
 
 
 def test_inspect_folder_isolates_corrupted_zero_byte_and_unicode_files(
@@ -531,6 +557,7 @@ def test_apply_match_handles_invalid_payload_json_without_touching_files(
     assert res["skipped"] == [str(t1)]
     assert res["errors"]
     assert "payload" in res["errors"][0]["error"].lower()
+    assert "Traceback (most recent call last)" in res["errors"][0]["traceback"]
     assert MediaFile(t1).title == "old"
 
 
@@ -762,3 +789,7 @@ def test_find_matches_reports_error_for_unreadable_paths(tmp_path: Path) -> None
     res = json.loads(api.find_matches([str(bad)]))
     assert res["candidates"] == []
     assert res["error"] is not None
+    assert "Traceback (most recent call last)" in res["traceback"]
+    assert "bad.m4a" in res["traceback"]
+    assert len(res["tracebacks"]) == 1
+    assert "Traceback (most recent call last)" in res["tracebacks"][0]

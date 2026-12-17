@@ -141,7 +141,7 @@ def run_self_test(cache_dir: str) -> str:
         tracebacks.append(_format_traceback(exc))
 
     shims = {
-        name: _module_file(name, errors)
+        name: _module_file(name, errors, tracebacks)
         for name in ("numpy", "lap", "jellyfish", "yaml")
     }
     checks = {
@@ -248,19 +248,35 @@ def find_matches(
         from beets.library import Item
 
         read_errors: list[str] = []
+        read_tracebacks: list[str] = []
         items = []
         for path in path_list:
             try:
                 items.append(Item.from_path(path))
             except (ReadError, WriteError, OSError, MediaFileError) as exc:
                 read_errors.append(f"{path}: {_format_error(exc)}")
+                read_tracebacks.append(_format_traceback(exc))
+                logger.opt(exception=exc).warning(
+                    "find_matches skipped unreadable {}: {}", path, exc
+                )
         if not items:
             message = (
                 "; ".join(read_errors)
                 if read_errors
                 else "no readable audio files"
             )
-            return _dumps({"candidates": [], "error": message})
+            return _dumps(
+                {
+                    "candidates": [],
+                    "error": message,
+                    "traceback": (
+                        "\n\n".join(read_tracebacks)
+                        if read_tracebacks
+                        else None
+                    ),
+                    "tracebacks": read_tracebacks,
+                }
+            )
 
         search_ids = [search_id] if search_id else []
         cache_dir = _effective_cache_dir()
@@ -284,7 +300,16 @@ def find_matches(
         matches = list(getattr(proposal, "candidates", []) or [])
         candidates = [_serialize_match(match) for match in matches[:_MAX_CANDIDATES]]
         error = "; ".join(read_errors) if read_errors else None
-        return _dumps({"candidates": candidates, "error": error})
+        return _dumps(
+            {
+                "candidates": candidates,
+                "error": error,
+                "traceback": (
+                    "\n\n".join(read_tracebacks) if read_tracebacks else None
+                ),
+                "tracebacks": read_tracebacks,
+            }
+        )
     except Exception as exc:  # noqa: BLE001 - return JSON error instead of crashing
         logger.opt(exception=exc).warning("find_matches failed: {}", exc)
         return _dumps(
@@ -394,11 +419,17 @@ def apply_match(
 # Self-test helpers
 
 
-def _module_file(name: str, errors: list[str]) -> str:
+def _module_file(
+    name: str, errors: list[str], tracebacks: list[str]
+) -> str:
     try:
         module = importlib.import_module(name)
     except Exception as exc:  # noqa: BLE001 - self-test reports any import failure
         errors.append(f"import {name}: {exc}")
+        tracebacks.append(_format_traceback(exc))
+        logger.opt(exception=exc).warning(
+            "self-test import {} failed: {}", name, exc
+        )
         return ""
     return str(getattr(module, "__file__", "") or "")
 

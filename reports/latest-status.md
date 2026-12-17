@@ -52,11 +52,12 @@
   `requestLegacyExternalStorage`; device `Storage access granted: true`;
   failure is not a permission-policy gap.
 - Diagnostics Python lane local gates at current branch:
-  - `uv run pytest -q` → 50 passed in 9.64s
+  - `uv run pytest -q` → 51 passed in 8.25s
   - `uv run ruff check python scripts tests` → All checks passed
   - `actionlint`, `yamllint` (relaxed/140), `shellcheck colab/bootstrap.sh` clean
   - New tests confirmed RED first (missing `bridge_log_path`, `get_bridge_log`,
-    `traceback` keys), GREEN after implementation.
+    `traceback` keys), GREEN after implementation; review follow-ups added
+    shim-import and `find_matches` read-error traceback tests.
 
 ## 4. Verbatim failure excerpt
 Moto G4 Plus smoke attempt 1 diagnostics (APK from `35fa301`):
