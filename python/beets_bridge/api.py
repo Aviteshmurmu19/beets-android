@@ -14,6 +14,7 @@ import os
 import shutil
 import sys
 import tempfile
+import traceback
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -25,11 +26,16 @@ from mediafile import MediaFile
 from mediafile.exceptions import MediaFileError
 
 from beets_bridge.atomic_io import atomic_tag_file, embed_jpeg_cover
-from beets_bridge.runtime import init_runtime, open_ephemeral_library
+from beets_bridge.runtime import (
+    bridge_log_path,
+    init_runtime,
+    open_ephemeral_library,
+)
 
 __all__ = [
     "apply_match",
     "find_matches",
+    "get_bridge_log",
     "group_albums",
     "init_bridge",
     "inspect_folder",
@@ -104,8 +110,14 @@ def init_bridge(cache_dir: str, user_agent: str = "BeetsAndroid/0.1") -> str:
         cache_path.mkdir(parents=True, exist_ok=True)
         init_runtime(cache_path, str(user_agent))
     except Exception as exc:  # noqa: BLE001 - JSON boundary must not crash Chaquopy
-        logger.warning("init_bridge failed: {}", exc)
-        return _dumps({"ok": False, "error": _format_error(exc)})
+        logger.opt(exception=exc).warning("init_bridge failed: {}", exc)
+        return _dumps(
+            {
+                "ok": False,
+                "error": _format_error(exc),
+                "traceback": _format_traceback(exc),
+            }
+        )
     _CACHE_DIR = cache_path
     return _dumps({"ok": True})
 
@@ -114,27 +126,33 @@ def run_self_test(cache_dir: str) -> str:
     """Run on-device shim, assignment, CJK Levenshtein, and round-trip checks."""
     cache_path = Path(str(cache_dir))
     errors: list[str] = []
+    tracebacks: list[str] = []
     try:
         cache_path.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         errors.append(f"cache_dir: {exc}")
+        tracebacks.append(_format_traceback(exc))
 
     page_size = 0
     try:
         page_size = int(os.sysconf("SC_PAGE_SIZE"))
     except (AttributeError, OSError, ValueError) as exc:
         errors.append(f"page_size: {exc}")
+        tracebacks.append(_format_traceback(exc))
 
     shims = {
         name: _module_file(name, errors)
         for name in ("numpy", "lap", "jellyfish", "yaml")
     }
     checks = {
-        "assign_items": _check_assign_items(errors),
-        "levenshtein_cjk": _check_levenshtein_cjk(errors),
-        "atomic_m4a_roundtrip": _check_atomic_m4a_roundtrip(cache_path, errors),
+        "assign_items": _check_assign_items(errors, tracebacks),
+        "levenshtein_cjk": _check_levenshtein_cjk(errors, tracebacks),
+        "atomic_m4a_roundtrip": _check_atomic_m4a_roundtrip(
+            cache_path, errors, tracebacks
+        ),
     }
     ok = bool(all(checks.values()) and all(shims.values()) and not errors)
+    logger.info("run_self_test ok={} checks={} errors={}", ok, checks, len(errors))
     return _dumps(
         {
             "ok": ok,
@@ -143,8 +161,37 @@ def run_self_test(cache_dir: str) -> str:
             "shims": shims,
             "checks": checks,
             "error": "; ".join(errors) if errors else None,
+            "tracebacks": tracebacks,
+            "diagnostics": {
+                "cache_dir": str(cache_path),
+                "log_path": str(bridge_log_path(cache_path)),
+            },
         }
     )
+
+
+def get_bridge_log(cache_dir: str, max_lines: int = 120) -> str:
+    """Return a JSON tail of the persistent bridge JSONL log."""
+    path = bridge_log_path(Path(str(cache_dir)))
+    try:
+        limit = max(1, min(int(max_lines), 500))
+    except (TypeError, ValueError):
+        limit = 120
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return _dumps({"path": str(path), "tail": "", "error": None})
+    except OSError as exc:
+        return _dumps(
+            {
+                "path": str(path),
+                "tail": "",
+                "error": _format_error(exc),
+                "traceback": _format_traceback(exc),
+            }
+        )
+    lines = text.splitlines()[-limit:]
+    return _dumps({"path": str(path), "tail": "\n".join(lines), "error": None})
 
 
 def inspect_folder(folder_path: str) -> str:
@@ -158,8 +205,16 @@ def inspect_folder(folder_path: str) -> str:
             entry = {"path": path, **_serialize_file_tags(mf)}
         except _PER_FILE_ERRORS as exc:
             # Hostile/corrupt/permission-denied files must never abort siblings.
-            logger.warning("inspect_folder skipped {}: {}", path, exc)
-            errors.append({"path": path, "error": _format_error(exc)})
+            logger.opt(exception=exc).warning(
+                "inspect_folder skipped {}: {}", path, exc
+            )
+            errors.append(
+                {
+                    "path": path,
+                    "error": _format_error(exc),
+                    "traceback": _format_traceback(exc),
+                }
+            )
             continue
         files.append(entry)
     return _dumps({"folder": folder, "files": files, "errors": errors})
@@ -231,8 +286,14 @@ def find_matches(
         error = "; ".join(read_errors) if read_errors else None
         return _dumps({"candidates": candidates, "error": error})
     except Exception as exc:  # noqa: BLE001 - return JSON error instead of crashing
-        logger.warning("find_matches failed: {}", exc)
-        return _dumps({"candidates": [], "error": _format_error(exc)})
+        logger.opt(exception=exc).warning("find_matches failed: {}", exc)
+        return _dumps(
+            {
+                "candidates": [],
+                "error": _format_error(exc),
+                "traceback": _format_traceback(exc),
+            }
+        )
 
 
 def apply_match(
@@ -257,7 +318,11 @@ def apply_match(
     except (TypeError, ValueError) as exc:
         result["skipped"] = list(path_list)
         result["errors"].append(
-            {"path": "", "error": f"invalid match payload JSON: {exc}"}
+            {
+                "path": "",
+                "error": f"invalid match payload JSON: {exc}",
+                "traceback": _format_traceback(exc),
+            }
         )
         return _dumps(result)
 
@@ -268,8 +333,15 @@ def apply_match(
     try:
         cache_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        logger.warning("apply_match cache_dir error: {}", exc)
+        logger.opt(exception=exc).warning("apply_match cache_dir error: {}", exc)
 
+    logger.info(
+        "apply_match start count={} cache_dir={} cover={} overwrite_cover={}",
+        len(path_list),
+        cache_dir,
+        cover_bytes is not None,
+        bool(overwrite_cover),
+    )
     total = len(path_list)
     for processed, path_str in enumerate(path_list, start=1):
         if _cancel_requested(cancel_check):
@@ -292,15 +364,29 @@ def apply_match(
                 atomic_tag_file(Path(path_str), cache_dir, mutator)
             except _PER_FILE_ERRORS as exc:
                 # Bound per-file isolation so one odd file never aborts siblings.
-                logger.warning("apply_match failed for {}: {}", path_str, exc)
+                logger.opt(exception=exc).warning(
+                    "apply_match failed for {}: {}", path_str, exc
+                )
                 result["errors"].append(
-                    {"path": path_str, "error": _format_error(exc)}
+                    {
+                        "path": path_str,
+                        "error": _format_error(exc),
+                        "traceback": _format_traceback(exc),
+                    }
                 )
             else:
                 result["tagged"].append(path_str)
+                logger.info("apply_match tagged {}", path_str)
 
         _notify_progress(progress_cb, processed, total, path_str)
 
+    logger.info(
+        "apply_match done tagged={} skipped={} errors={} cancelled={}",
+        len(result["tagged"]),
+        len(result["skipped"]),
+        len(result["errors"]),
+        result["cancelled"],
+    )
     return _dumps(result)
 
 
@@ -321,15 +407,19 @@ def _run_self_test_check(
     name: str,
     errors: list[str],
     check: Callable[[], bool],
+    tracebacks: list[str] | None = None,
 ) -> bool:
     try:
         return bool(check())
     except Exception as exc:  # noqa: BLE001 - self-test reports broken shims
         errors.append(f"{name}: {exc}")
+        if tracebacks is not None:
+            tracebacks.append(_format_traceback(exc))
+        logger.opt(exception=exc).warning("self-test {} failed: {}", name, exc)
         return False
 
 
-def _check_assign_items(errors: list[str]) -> bool:
+def _check_assign_items(errors: list[str], tracebacks: list[str]) -> bool:
     def check() -> bool:
         lap = importlib.import_module("lap")
         _, row_to_col, col_to_row = lap.lapjv(
@@ -337,10 +427,10 @@ def _check_assign_items(errors: list[str]) -> bool:
         )
         return list(row_to_col) == [0, 1] and list(col_to_row) == [0, 1]
 
-    return _run_self_test_check("assign_items", errors, check)
+    return _run_self_test_check("assign_items", errors, check, tracebacks)
 
 
-def _check_levenshtein_cjk(errors: list[str]) -> bool:
+def _check_levenshtein_cjk(errors: list[str], tracebacks: list[str]) -> bool:
     def check() -> bool:
         jellyfish = importlib.import_module("jellyfish")
         distance = jellyfish.levenshtein_distance(
@@ -348,10 +438,14 @@ def _check_levenshtein_cjk(errors: list[str]) -> bool:
         )
         return int(distance) == 1
 
-    return _run_self_test_check("levenshtein_cjk", errors, check)
+    return _run_self_test_check(
+        "levenshtein_cjk", errors, check, tracebacks
+    )
 
 
-def _check_atomic_m4a_roundtrip(cache_path: Path, errors: list[str]) -> bool:
+def _check_atomic_m4a_roundtrip(
+    cache_path: Path, errors: list[str], tracebacks: list[str]
+) -> bool:
     target = cache_path / f"selftest-{uuid4().hex}.m4a"
 
     def check() -> bool:
@@ -374,7 +468,9 @@ def _check_atomic_m4a_roundtrip(cache_path: Path, errors: list[str]) -> bool:
         )
 
     try:
-        return _run_self_test_check("atomic_m4a_roundtrip", errors, check)
+        return _run_self_test_check(
+            "atomic_m4a_roundtrip", errors, check, tracebacks
+        )
     finally:
         try:
             target.unlink(missing_ok=True)
@@ -398,7 +494,13 @@ def _scan_audio_files(
 
     def on_error(exc: OSError) -> None:
         failed = exc.filename or folder_path
-        errors.append({"path": os.path.abspath(str(failed)), "error": str(exc)})
+        errors.append(
+            {
+                "path": os.path.abspath(str(failed)),
+                "error": str(exc),
+                "traceback": _format_traceback(exc),
+            }
+        )
 
     for dirpath, dirnames, filenames in os.walk(
         folder_path, onerror=on_error, followlinks=False
@@ -824,6 +926,12 @@ def _as_int(value: Any, default: int = 0) -> int:
 
 def _format_error(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}"
+
+
+def _format_traceback(exc: BaseException) -> str:
+    return "".join(
+        traceback.format_exception(type(exc), exc, exc.__traceback__)
+    ).rstrip()
 
 
 def _dumps(payload: dict[str, Any]) -> str:

@@ -15,6 +15,7 @@ from loguru import logger
 
 __all__ = [
     "FORBIDDEN_FETCHART_KEYS",
+    "bridge_log_path",
     "configure_logging",
     "init_runtime",
     "open_ephemeral_library",
@@ -43,6 +44,11 @@ _FETCHART_SAFE_DEFAULTS: dict[str, object] = {
 
 _INIT_LOCK = threading.Lock()
 _INITIALIZED = False
+
+
+def bridge_log_path(cache_dir: Path) -> Path:
+    """Return the persistent JSONL bridge log path under ``cache_dir``."""
+    return Path(cache_dir) / "logs" / "bridge.jsonl"
 
 
 def configure_logging(log_jsonl: Path | None = None) -> None:
@@ -74,7 +80,7 @@ def init_runtime(cache_dir: Path, user_agent: str = "BeetsAndroid/0.1") -> None:
         if _INITIALIZED:
             return
 
-        configure_logging()
+        configure_logging(bridge_log_path(cache_dir))
 
         Path(cache_dir).mkdir(parents=True, exist_ok=True)
 
@@ -99,6 +105,11 @@ def init_runtime(cache_dir: Path, user_agent: str = "BeetsAndroid/0.1") -> None:
                 f"Forbidden PIL fetchart keys enabled: {', '.join(enabled)}"
             )
         _INITIALIZED = True
+        logger.info(
+            "beets runtime initialized cache_dir={} user_agent={}",
+            cache_dir,
+            user_agent,
+        )
 
 
 @contextmanager

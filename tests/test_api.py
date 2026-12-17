@@ -20,13 +20,14 @@ from beets.autotag import (
     TrackInfo,
     TrackMatch,
 )
-from beets_bridge import api
+from beets_bridge import api, runtime
 from mediafile import MediaFile
 
 
 @pytest.fixture(autouse=True)
 def _reset_bridge_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(api, "_CACHE_DIR", None)
+    monkeypatch.setattr(runtime, "_INITIALIZED", False)
 
 
 def _make_m4a(path: Path, title: str, artist: str) -> Path:
@@ -121,12 +122,78 @@ def test_run_self_test_reports_ok_and_pure_python_shims(tmp_path: Path) -> None:
     assert res["checks"]["assign_items"] is True
     assert res["checks"]["levenshtein_cjk"] is True
     assert res["checks"]["atomic_m4a_roundtrip"] is True
-    assert res["error"] is None
+    assert res["diagnostics"]["cache_dir"] == str(tmp_path / "cache")
+    assert res["diagnostics"]["log_path"] == str(
+        tmp_path / "cache" / "logs" / "bridge.jsonl"
+    )
+    assert Path(res["diagnostics"]["log_path"]).is_file()
+    assert res["tracebacks"] == []
     assert res["python_version"]
     assert res["page_size"] > 0
     assert set(res["shims"]) == {"numpy", "lap", "jellyfish", "yaml"}
     assert all(Path(path).is_file() for path in res["shims"].values())
     assert list((tmp_path / "cache").glob("selftest-*")) == []
+
+
+def test_run_self_test_includes_traceback_for_failed_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = tmp_path / "cache"
+    api.init_bridge(str(cache))
+
+    def boom(*args: Any, **kwargs: Any) -> None:
+        raise PermissionError(
+            13, "Permission denied", str(cache / ".hidden.m4a")
+        )
+
+    monkeypatch.setattr(api, "atomic_tag_file", boom)
+    res = json.loads(api.run_self_test(str(cache)))
+
+    assert res["ok"] is False
+    assert res["checks"]["atomic_m4a_roundtrip"] is False
+    assert "Permission denied" in res["error"]
+    assert len(res["tracebacks"]) == 1
+    assert "Traceback (most recent call last)" in res["tracebacks"][0]
+    assert "PermissionError" in res["tracebacks"][0]
+    assert ".hidden.m4a" in res["tracebacks"][0]
+
+
+def test_init_bridge_failure_includes_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("runtime boom")
+
+    monkeypatch.setattr(api, "init_runtime", boom)
+    res = json.loads(api.init_bridge(str(tmp_path / "cache")))
+
+    assert res["ok"] is False
+    assert "runtime boom" in res["error"]
+    assert "Traceback (most recent call last)" in res["traceback"]
+    assert "RuntimeError" in res["traceback"]
+
+
+def test_get_bridge_log_returns_bounded_tail_and_missing_is_empty(
+    tmp_path: Path,
+) -> None:
+    from loguru import logger
+
+    cache = tmp_path / "cache"
+    api.init_bridge(str(cache))
+    for index in range(5):
+        logger.info("bridge-log-probe-{}", index)
+
+    res = json.loads(api.get_bridge_log(str(cache), max_lines=2))
+    assert res["error"] is None
+    assert res["path"].endswith("logs/bridge.jsonl")
+    assert len(res["tail"].splitlines()) == 2
+    assert "bridge-log-probe-4" in res["tail"].splitlines()[-1]
+    assert "bridge-log-probe-3" in res["tail"].splitlines()[0]
+
+    missing = json.loads(api.get_bridge_log(str(tmp_path / "missing"), max_lines=5))
+    assert missing["error"] is None
+    assert missing["tail"] == ""
+    assert missing["path"].endswith("logs/bridge.jsonl")
 
 
 def test_inspect_folder_isolates_corrupted_zero_byte_and_unicode_files(
@@ -147,6 +214,7 @@ def test_inspect_folder_isolates_corrupted_zero_byte_and_unicode_files(
     assert [Path(f["path"]).name for f in out["files"]] == [good.name]
     assert len(out["errors"]) == 1
     assert "broken.m4a" in out["errors"][0]["path"]
+    assert "Traceback (most recent call last)" in out["errors"][0]["traceback"]
     assert out["folder"] == str(folder)
     entry = out["files"][0]
     assert entry["path"] == str(good)
@@ -446,6 +514,8 @@ def test_apply_match_errors_when_protected_tag_is_changed(
     assert len(res["errors"]) == 1
     assert res["errors"][0]["path"] == str(t1)
     assert "lyrics" in res["errors"][0]["error"]
+    assert "Traceback (most recent call last)" in res["errors"][0]["traceback"]
+    assert "protected tag changed" in res["errors"][0]["traceback"]
     assert t1.read_bytes() == before
     assert MediaFile(t1).lyrics == "[00:22.11] 飛び散る 恋のつぶては"
     assert MediaFile(t1).isrc == "JPFL08510330"
@@ -682,6 +752,8 @@ def test_find_matches_returns_error_json_when_tagging_raises(
     res = json.loads(api.find_matches([str(t1)]))
     assert res["candidates"] == []
     assert "musicbrainz unreachable" in res["error"]
+    assert "Traceback (most recent call last)" in res["traceback"]
+    assert "RuntimeError" in res["traceback"]
 
 
 def test_find_matches_reports_error_for_unreadable_paths(tmp_path: Path) -> None:

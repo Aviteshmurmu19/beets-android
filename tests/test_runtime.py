@@ -9,6 +9,7 @@ from beets import config, plugins
 from beets_bridge import api, runtime
 from beets_bridge.runtime import (
     FORBIDDEN_FETCHART_KEYS,
+    bridge_log_path,
     configure_logging,
     init_runtime,
     open_ephemeral_library,
@@ -123,10 +124,32 @@ def test_init_bridge_configures_logging_without_duplicate_sinks(
     assert _live_handler_diagnose_flags() == [True]
 
     assert json.loads(api.init_bridge(str(tmp_path / "cache"))) == {"ok": True}
-    assert _live_handler_diagnose_flags() == [False]
+    flags = _live_handler_diagnose_flags()
+    assert flags and all(flag is False for flag in flags)
     handler_count = len(logger._core.handlers)
     assert json.loads(api.init_bridge(str(tmp_path / "cache"))) == {"ok": True}
     assert len(logger._core.handlers) == handler_count
+
+
+def test_init_runtime_writes_persistent_bridge_log_with_diagnose_false(
+    tmp_path: Path,
+):
+    init_runtime(tmp_path, user_agent="BeetsAndroidTest/0.1")
+    log_path = bridge_log_path(tmp_path)
+    assert log_path == tmp_path / "logs" / "bridge.jsonl"
+    assert log_path.is_file()
+    assert _live_handler_diagnose_flags() == [False, False]
+
+    logger.info("persistent-log-probe")
+    entries = [
+        json.loads(line)
+        for line in log_path.read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+    assert any(
+        entry["record"]["message"] == "persistent-log-probe"
+        for entry in entries
+    )
 
 
 def test_configure_logging_sets_diagnose_false_on_every_sink(
@@ -219,4 +242,4 @@ def test_open_ephemeral_library_uses_fresh_db_and_cleans_aux_files_on_error(
         assert second_path != seen[0]
         assert second_path.exists()
     assert not second_path.exists()
-    assert list(cache_dir.glob("*")) == []
+    assert list(cache_dir.glob("beets-*")) == []
