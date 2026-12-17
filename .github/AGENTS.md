@@ -15,13 +15,20 @@ tested Python scripts in `scripts/`; logic never lives in YAML `run:` blocks.
 - Job 1: lint (`actionlint`, `yamllint`, `shellcheck colab/bootstrap.sh`),
   `uv run ruff check python scripts tests`, `uv run pytest -v`; uses the
   Plan 1 `/shims/simple/` index alongside PyPI so CI proves zero-native
-  compatibility (never `--index-url`).
+  compatibility (never `--index-url`). `tests/test_app_assets.py` statically
+  guards official ISRG X1/X2 fingerprint PEMs, `network_security_config.xml`
+  trust anchors (`system` + both `@raw` roots), and the manifest
+  `android:networkSecurityConfig` link; keep it in the lint job.
 - Job 2 (needs job 1, `runs-on: ubuntu-latest`): set up JDK 17, install BOTH
   Python `3.11` and `3.13` (verify both are on `PATH` before Gradle), verify
-  `ffmpeg` is available, run JVM unit tests + `assembleModernDebug` +
+  `ffmpeg` is available, run JVM unit tests (including
+  `ErrorReportingTest`/`DiagnosticsTest`/`CoverDownscalerTest`/
+  `StoragePermissionsTest`) + `assembleModernDebug` +
   `assembleLegacyV7aDebug`, run `scripts.verify_apk_16kb` on the modern APK
   (fails on misaligned or zero `.so`), append APK sizes/alignment count to
   `$GITHUB_STEP_SUMMARY`, upload both debug APK artifacts (`if: always()`).
+  TDD red runs can be observed in CI with a draft PR (e.g. failing JVM tests
+  before implementation); only CI runs Gradle — never local.
 - Gradle wrapper gap: either commit `gradlew` + valid `gradle-wrapper.jar` or
   use `gradle/actions/setup-gradle@v4` with Gradle `8.14` and call `gradle`;
   document any deviation from the plan in `reports/latest-status.md`.
