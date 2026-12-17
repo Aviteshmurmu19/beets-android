@@ -1,15 +1,24 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended"],
-  "schedule": ["before 5am on monday"],
+  "extends": [
+    "config:recommended"
+  ],
+  "schedule": [
+    "before 5am on monday"
+  ],
   "packageRules": [
     {
-      "matchPackageNames": ["com.chaquo.python"],
+      "matchPackageNames": [
+        "com.chaquo.python",
+        "/^com\\.chaquo\\.python/"
+      ],
       "allowedVersions": "<18.0.0",
       "groupName": "chaquopy"
     },
     {
-      "matchManagers": ["gradle"],
+      "matchManagers": [
+        "gradle"
+      ],
       "groupName": "gradle dependencies"
     }
   ]

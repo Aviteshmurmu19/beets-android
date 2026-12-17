@@ -41,6 +41,7 @@ def test_pyproject_resolves_beets_from_zero_native_shims_index():
 
 def test_repo_contract_and_stage3a_plan_are_present():
     for path in (
+        ".gitignore",
         "AGENTS.md",
         "python/AGENTS.md",
         "app/AGENTS.md",

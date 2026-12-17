@@ -14,7 +14,8 @@ tested Python scripts in `scripts/`; logic never lives in YAML `run:` blocks.
 - Triggers: `pull_request`, `push` (`main`), `workflow_dispatch`.
 - Job 1: lint (`actionlint`, `yamllint`, `shellcheck colab/bootstrap.sh`),
   `uv run ruff check python scripts tests`, `uv run pytest -v`; uses the
-  Plan 1 `/shims/simple/` index so CI proves zero-native compatibility.
+  Plan 1 `/shims/simple/` index alongside PyPI so CI proves zero-native
+  compatibility (never `--index-url`).
 - Job 2 (needs job 1, `runs-on: ubuntu-latest`): set up JDK 17, install BOTH
   Python `3.11` and `3.13` (verify both are on `PATH` before Gradle), verify
   `ffmpeg` is available, run JVM unit tests + `assembleModernDebug` +

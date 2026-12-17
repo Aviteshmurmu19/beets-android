@@ -24,9 +24,12 @@ before changing anything.
    `feat/stage3a-<lane>`), open a PR, green checks, owner merges. No force-push.
 3. **Never print, log, commit, or commit-adjacent-store secrets** (`GH_TOKEN`,
    `.env`, tokens, private keys). Boolean presence only; loguru `diagnose=False`.
-4. **Zero native Python wheels built here.** Chaquopy consumes the `/shims/simple/`
-   index only (`numpy 2.99.0`, `lap 0.99.0`, `jellyfish 1.99.0`, `PyYAML 6.0.5`,
-   `langdetect 1.0.9`; `beets==2.15.0`). Never mix indexes.
+4. **Zero native Python wheels built here.** Chaquopy uses `--extra-index-url`
+   with the `/shims/simple/` index alongside PyPI/chaquo.com so transitive pure
+   deps (`confuse`, `requests`, `mediafile`, …) resolve normally; shims
+   (`numpy 2.99.0`, `lap 0.99.0`, `jellyfish 1.99.0`, `PyYAML 6.0.5`,
+   `langdetect 1.0.9`) resolve from `/shims/simple/`. Never replace with
+   `--index-url` (breaks transitive deps) and never build native wheels here.
 5. **Atomic audio writes are mandatory:** stage to `.tmp` in the target file's
    parent dir, `os.fsync()`, `os.replace()`; never call `mutagen.save()` on the
    user's original file. FLAC cover clearing uses `mf.art = None; mf.save()`.

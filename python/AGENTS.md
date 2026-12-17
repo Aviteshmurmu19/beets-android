@@ -23,7 +23,9 @@ into Chaquopy via Gradle `sourceSets`.
   write MP4 atoms with `str` keys (`"\xa9nam"`).
 - **Logging:** `loguru` only, every sink `diagnose=False`; never log secrets.
 - **Dependencies:** stdlib + `beets==2.15.0`, `mediafile`, `mutagen`, `loguru`,
-  `pyelftools`; zero native wheels — resolve through Plan 1 `/shims/simple/`.
+  `pyelftools`; zero native wheels — resolve shims through Plan 1
+  `/shims/simple/` via `--extra-index-url` with PyPI/chaquo.com (never
+  `--index-url`).
 - **Tests:** pytest; no real network (mock MusicBrainz/CAA); use ffmpeg fixtures
   on desktop and committed `fixtures/silence.m4a` for Android-free test.
 - Type annotations on public functions; ruff clean (`uv run ruff check python tests`).

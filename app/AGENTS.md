@@ -14,9 +14,11 @@ Chaquopy 17.2.0 two-flavor Smoke APK. All tagging logic lives in
 - **Dependencies** come from `gradle/libs.versions.toml` only; Renovate caps
   `com.chaquo.python` to `<18.0.0`. Never hard-code Chaquopy/SDK versions in
   build files outside the catalog.
-- **Zero-native Python:** Chaquopy pip uses only
-  `https://aviteshmurmu19.github.io/beets-android-wheels/shims/simple/` +
-  `beets==2.15.0`/`loguru`; no native wheel compilation in this repo.
+- **Zero-native Python:** Chaquopy pip uses `--extra-index-url
+  https://aviteshmurmu19.github.io/beets-android-wheels/shims/simple/` alongside
+  PyPI/chaquo.com (shims `numpy/lap/jellyfish/PyYAML` resolve from the shims
+  index; transitive pure deps resolve normally); `beets==2.15.0`/`loguru`; never
+  replace with `--index-url`; no native wheel compilation in this repo.
 - **Manifest (API 24–36):** `INTERNET`, `WAKE_LOCK`, `POST_NOTIFICATIONS`,
   `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `WRITE_EXTERNAL_STORAGE`
   (`maxSdkVersion="29"`), `READ_EXTERNAL_STORAGE` (`maxSdkVersion="32"`),
