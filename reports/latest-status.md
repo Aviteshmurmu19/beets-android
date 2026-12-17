@@ -1,81 +1,78 @@
 # Stage 3A Status
 
 ## 1. Stage & current goal
-- Stage 3A (`beets_bridge` + two-flavor Smoke APK), Repo 2 `beets-android`.
-- Smoke attempt 2 on Moto G4 Plus (`legacyV7a`, main `051132b`, PR #8):
-  - Self-test PASS; URL-less Find Matches on tagless Thriller folder **PASS**
-    (top `Thriller | Michael Jackson | 1982`, 9 tracks, `error: null`).
-  - Apply in Foreground Service **tagged 9/9** (`errors: []`, no `.tmp`
-    leftovers, MediaStore scan requested for 9 paths); all 9 files verified on
-    device with title/artist/album/track/year/MB IDs and original embedded
-    APIC cover preserved.
-  - **Cover download failed on Android 7.0** (`SSLHandshakeException: Trust
-    anchor for certification path not found`) and the failure was only in
-    `coverStatus`/Cover Status, not `Last Error`/`Error Stack Trace` or UI error.
-- Current goal: land `fix/stage3a-cover-trust-error-reporting` (bundle Let's
-  Encrypt ISRG Root X1/X2 via Network Security Config; surface cover and
-  Python action `error`/`tracebacks`/`errors` in canonical error fields/UI),
-  rebuild `legacyV7a`, push APK, verify cover + error reporting on device.
+- Stage 3A (`beets_bridge` + two-flavor Smoke APK), Repo 2 `beets-android`:
+  **COMPLETE — Moto G4 Plus smoke attempt 2 FINAL PASS**.
+- Final smoke on `2bd47f3` / PR #9 APK (`legacyV7a`, Moto G4 Plus, SDK 24,
+  `armeabi-v7a`, `LEGACY_RUNTIME`, storage granted true):
+  - Self-test: PASS (`ok=true`, all checks true, `tracebacks=[]`).
+  - URL-less Find Matches on tagless Thriller folder: PASS
+    (`artist='Michael Jackson' album='Thriller' search_ids=[] items=9`,
+    top `Thriller | Michael Jackson | 1982`).
+  - Apply in Foreground Service + 30s screen lock: PASS
+    (`coverStatus='downloaded raw=25166 B -> jpeg=23333 B'`,
+    `apply_match start cover=True overwrite_cover=False`,
+    `tagged=9 skipped=0 errors=0 cancelled=false bytes=76720`,
+    `mediaStoreStatus='requested MediaScanner.scanFile for 9 path(s)'`,
+    `error none`, `Last Error none`, `Error Stack Trace none`).
+  - Folder: 9 MP3s, no `.tmp` leftovers; ID3 probe confirms title/artist/
+    album/track/date/MBIDs intact and original APIC preserved (77,317 B,
+    sha256 prefix `1bc167af05e1e862`; `if_empty=True` keeps existing art;
+    downloaded cover path verified separately).
+- Next: Stage 3B is future work (Phones 2–5 postponed). No technical blocker.
+  No device failure drill for error surfacing was run (success path clean;
+  6 JVM tests cover `ErrorReporting`).
 
 ## 2. State
-- `main` @ `051132b` (PR #2 `dc87435`, #3 `375ad95`, #4 `35fa301`, #5 `119a34f`,
-  #6 `930c5f5`, #7 `41da7b0`, #8 `051132b`); `protect-main` active (required
-  `Lint and Python tests`, `Build two-flavor APKs & 16 KB check`).
-- Branch `fix/stage3a-cover-trust-error-reporting` off `051132b`, PR #9 (draft
-  at first commit `6f43bdd`).
-  - Assets: `app/src/main/res/raw/isrg_root_x1.pem`,
-    `isrg_root_x2.pem`; `res/xml/network_security_config.xml` trusts
-    `system` + both ISRG roots; `AndroidManifest.xml` sets
-    `android:networkSecurityConfig="@xml/network_security_config"`.
-  - Pure helper `ErrorReporting.kt` + `ErrorReportingTest.kt`; service now
-    promotes cover failures, `run_self_test` `ok=false`, `find_matches`
-    `error`/`traceback`/`tracebacks`, `apply_match` `errors[]` entries and
-    MediaStore notify failures into `ServiceState.error`/`errorStackTrace`
-    (and service log), while `tagged`/`lastJson` still report partial results.
-  - `tests/test_app_assets.py` static guard for cert fingerprints, XML trust
-    anchors, manifest link.
-- Root cause (verified on device): `/system/etc/security/cacerts` has no
-  ISRG Root X1/X2 entry; `coverartarchive.org` chain is leaf -> Let's Encrypt
-  YE1 -> ISRG Root YE -> ISRG Root X2 (cross-signed by ISRG Root X1).
-  Python TLS works (certifi); Android 7.0 Java trust store fails. Local
-  `openssl verify -CAfile isrgrootx1.pem` verifies the chain OK.
+- `main` @ `2bd47f3` (PR #2 `dc87435`, #3 `375ad95`, #4 `35fa301`, #5 `119a34f`,
+  #6 `930c5f5`, #7 `41da7b0`, #8 `051132b`, #9 `2bd47f3`); `protect-main`
+  active (required `Lint and Python tests`, `Build two-flavor APKs & 16 KB check`).
+- PR #8 (`051132b`, head `130e963`): Find Matches for untagged albums —
+  fill only missing title/track/artist from filenames; infer missing artist
+  via MusicBrainz recording search (`autotag.tag_item`, guarded);
+  album hint from common parent folder with trailing year/brackets stripped
+  (`Thriller 1982` → `Thriller`); explicit `search_id`/artist/album precedence.
+- PR #9 (`2bd47f3`, head `6053083`): Android 7 cover TLS trust + error
+  reporting — bundled ISRG Root X1/X2 PEMs (`res/raw`), Network Security
+  Config trusting system + both roots, manifest link; `ErrorReporting.kt`
+  promotes cover/self-test/find_matches/apply/MediaStore failures into
+  `error`/`errorStackTrace` + service log while preserving partial `lastJson`;
+  `ErrorReportingTest.kt` (6 tests) + `tests/test_app_assets.py` (3 tests).
+- Final device APK: `app-legacyV7a-debug.apk` 30,720,109 bytes sha256
+  `46c4656ded0771aa1864a251b1dba9521d61f5c1b4853c49d207acd6fbce06bb`
+  (main `2bd47f3`); on phone at `/sdcard/Download/` + Termux home and Drive
+  `handover-2026-12-17/`. Installed base.apk verified same size 22:06:11 +0530.
 - Device diagnostics: `latest.md` at
   `/storage/emulated/0/Android/data/com.beetsandroid/files/diagnostics/latest.md`
   (internal copy `filesDir/diagnostics/latest.md`); service log
   `filesDir/logs/service.log`; Python bridge log
   `cacheDir/beets_bridge/logs/bridge.jsonl`.
-- Device APK: `b3fee5f58bb6209ec3dee4ecb37419f1b17d6207c9f0e196dfc3988f982742a9`
-  (30,717,748 bytes, main `051132b`); Drive
-  `handover-2026-12-17/beets-android-legacyV7a-debug.apk`. Thriller folder now
-  tagged 9/9 on device (originals untouched in `/storage/emulated/0/Music/Thriller 1982`).
-- Phone token: held by GLM 5.3F; owner taps required for reinstall/UI.
+- Phone token: released; no further phone work needed for Stage 3A.
 
 ## 3. Checks run
-- Main CI `50084032847` on `051132b`: both jobs SUCCESS.
-- Smoke attempt 2 evidence saved in Drive handover:
-  `smoke-attempt-2-findmatches-ok-2026-12-17.md` (53,836 bytes, sha256
-  `d6e12241…91b12`); apply report saved locally; device tag probe verified 9/9.
-- Branch local gates (implementation): `uv run pytest -q` **70 passed**
-  (12.97s), `uv run ruff check python scripts tests` clean.
-- TDD RED: PR #9 CI run `50094980260` on `6f43bdd` — Lint SUCCESS,
-  Build FAILED (`18 tests completed, 6 failed`; all 6 new
-  `ErrorReportingTest` cases failed against placeholder).
-- Local chain verification: `openssl verify -show_chain -CAfile
-  isrgrootx1.pem -untrusted <server intermediates> coverartarchive leaf` -> OK.
+- Main CI: `50084032847` on `051132b` SUCCESS; `50099689515` on `2bd47f3`
+  both jobs SUCCESS.
+- PR #8 branch gates: pytest 67 passed; PR #9 branch gates: pytest 70 passed,
+  ruff/actionlint/yamllint/shellcheck clean; `reports/latest-status.md` kept
+  <120 lines. TDD RED→GREEN for both fixes (PR #8 tests RED first; PR #9 JVM
+  tests RED in run `50094980260`, 18 tests / 6 failed).
+- Real MusicBrainz manual verify (`/tmp/opencode/thriller-real/Thriller 1982/`,
+  9 tagless MP3s): inferred `Michael Jackson`, hint `Thriller`; top candidates
+  `Thriller | Michael Jackson`; explicit `search_id` returns 1983; tagged
+  samples unchanged. Chain verify: `openssl verify -CAfile isrgrootx1.pem` OK.
 
-## 4. Verbatim failure excerpt (smoke attempt 2 apply)
-- `apply_match result: tagged=9 skipped=0 errors=0 cancelled=false bytes=76720`
-- `cover: download/downscale failed: SSLHandshakeException:
-  java.security.cert.CertPathValidatorException: Trust anchor for
-  certification path not found.`
-- `Last Error: none` / `Error Stack Trace: (none)` (the reporting gap fixed in PR #9).
-- PR #9 RED excerpt: `ErrorReportingTest > coverFailureIncludesPrefixAndStackTrace
-  FAILED` ... `18 tests completed, 6 failed` / `BUILD FAILED in 1m 3s`.
+## 4. Evidence (Drive `handover-2026-12-17/`)
+- Final smoke raw diagnostics: `smoke-attempt-2-apply-coverok-2026-12-17.md`
+  (22,824 B, sha256 `1fe66c6f98f011736d2f0d8ec0fb0cd31be42bae4c1af4adcc35c6d09724e66d`).
+- Summary: `smoke-attempt-2-apply-result-2026-12-17.md`.
+- Find Matches raw report: `smoke-attempt-2-findmatches-ok-2026-12-17.md`
+  (53,836 B, sha256 `d6e12241bf461540bea66c39a9d83c7e567f4a4d9a58279a759575214a091b12`).
+- Earlier cover-failure report (fixed by PR #9):
+  `smoke-attempt-2-apply-coverfail-2026-12-17.md` (34,969 B).
+- APK + checksum: `beets-android-legacyV7a-debug.apk` (+ `.sha256`).
 
-## 5. Next single step / blocker
-- Push implementation commit to PR #9; wait CI green; review + owner merge.
-- After merge: main CI green -> download fresh `legacyV7a` APK, sha256, push to
-  phone, owner reinstall -> re-run Apply (cover should download via trusted
-  ISRG roots) and verify `latest.md` cover status + tags; optionally trigger a
-  failing action to confirm `Last Error`/stack surface in diagnostics.
-- Phones 2–5 remain POSTPONED. No technical blocker.
+## 5. Deviations / notes
+- No Gradle wrapper jar (CI uses setup-gradle@v4 / Gradle 8.14); Chaquopy SAM
+  callbacks passed directly; flat candidate JSON normalized before `apply_match`.
+- Static ISRG roots expire 2035/2040; app-wide `@raw` trust anchors chosen for
+  coverartarchive.org scope. Phones 2–5 remain POSTPONED.
